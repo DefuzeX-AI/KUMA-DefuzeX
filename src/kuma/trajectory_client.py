@@ -540,7 +540,7 @@ class TrajectoryClient:
 
         Args:
             name: Nonblank experiment label up to 200 characters, frozen by the server.
-            dataset_id: Owned dataset document with 1..50 ordered trace IDs.
+            dataset_id: Owned dataset document with 1..100 ordered trace IDs.
             idempotency_key: Required run identity; deterministic child keys recover completed
                 trace reviews on explicit rerun. Changing name, dataset or limits changes children.
             limits: Optional per-trace budgets, forwarded unchanged to evaluate.
@@ -569,6 +569,8 @@ class TrajectoryClient:
                 remote work is not rolled back. Unexpected non-KumaError also propagates.
         Preconditions:
             Use an owned frozen dataset and a credential authorized for its traces.
+            Batches above 50 require a server supporting the 100-trace limit;
+            older servers may reject them. This is not an aggregate-report limit.
             Explicit recovery must preserve name, dataset, limits and the run key.
         Postconditions:
             Normal return preserves each returned artifact or per-trace error in input
@@ -577,7 +579,7 @@ class TrajectoryClient:
             Uses the existing authenticated trajectory boundary; errors contain safe
             categories, not exception text. Returned reviews remain caller-owned data.
         Side Effects:
-            One dataset read, up to 50 explicit review requests and, only if reviews exist,
+            One dataset read, up to 100 explicit review requests and, only if reviews exist,
             one experiment write. No experiment is saved when every evaluation raises.
             Each newly completed review can charge its configured Judge fee; storage is separate.
             Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.
@@ -598,7 +600,7 @@ class TrajectoryClient:
         trace_ids = dataset.get("payload", {}).get("trace_ids")
         if (
             not isinstance(trace_ids, list)
-            or not 1 <= len(trace_ids) <= 50
+            or not 1 <= len(trace_ids) <= 100
             or any(not isinstance(t, str) for t in trace_ids)
             or len(set(trace_ids)) != len(trace_ids)
         ):

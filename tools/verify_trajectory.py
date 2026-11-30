@@ -740,5 +740,136 @@ class ExampleTests(unittest.TestCase):
             self.assertTrue(all(request["authenticated"] for request in requests))
 
 
+class BatchExperimentTests(unittest.TestCase):
+    """Exercise serial batches through real SDK serialization and a synthetic transport."""
+
+    def client(self, count, *, failures=(), cancel=None, reject_read=False):
+        from kuma.transport.backend import _RemoteError
+
+        traces = [receipt("traces", {"index": i})["id"] for i in range(count)]
+        payload = {"name": "batch", "trace_ids": traces}
+        dataset = {**receipt("datasets", payload), "payload": payload}
+        calls, cache = [], {}
+
+        def transport(method, url, headers, body, timeout):
+            command = json.loads(body)
+            calls.append((command, headers.get("Idempotency-Key")))
+            action, data = command["action"], command["data"]
+            if action == "datasets.get":
+                if reject_read:
+                    raise _RemoteError(400, {"code": "invalid_request"})
+                result = dataset
+            elif action == "reviews.run":
+                index = traces.index(data["trace_id"])
+                if index == cancel:
+                    raise KeyboardInterrupt()
+                if index in failures:
+                    raise _RemoteError(503, {"code": "service_busy"})
+                key = headers["Idempotency-Key"]
+                encoded = json.dumps(command, sort_keys=True)
+                if key in cache:
+                    self.assertEqual(cache[key][0], encoded)
+                else:
+                    cache[key] = (encoded, review_payload(data["trace_id"]))
+                result = cache[key][1]
+            else:
+                self.assertEqual(action, "experiments.create")
+                result = receipt("experiments", data)
+            return {"schema_version": "kuma.trajectory_workspace.v1", "result": result}
+
+        client = KumaClient(
+            api_key="dfx_synthetic-batch-only", transport=transport
+        ).trajectory()
+        return client, dataset["id"], traces, calls, cache
+
+    def test_boundaries_and_exact_child_keys_replay(self):
+        for count in (1, 50, 51, 100):
+            with self.subTest(count=count):
+                client, dataset, traces, calls, cache = self.client(count)
+                first = client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+                review_calls = [c for c in calls if c[0]["action"] == "reviews.run"]
+                self.assertEqual(
+                    [c[0]["data"]["trace_id"] for c in review_calls], traces
+                )
+                self.assertEqual(len(review_calls), count)
+                expected = []
+                for trace in traces:
+                    seed = {
+                        "name": "batch",
+                        "dataset_id": dataset,
+                        "trace_id": trace,
+                        "key": "batch-fixed-01",
+                        "limits": None,
+                        "accept_media_omission": True,
+                    }
+                    expected.append(
+                        "experiment-"
+                        + hashlib.sha256(
+                            json.dumps(seed, sort_keys=True, ensure_ascii=True).encode()
+                        ).hexdigest()
+                    )
+                self.assertEqual([c[1] for c in review_calls], expected)
+                self.assertEqual(len(set(expected)), count)
+                again = client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+                self.assertEqual(first, again)
+                self.assertEqual(
+                    len(cache), count
+                )  # Synthetic logical executions, not fees.
+                self.assertEqual(len(calls), 2 * (count + 2))
+
+    def test_101_and_empty_start_zero_reviews(self):
+        for count in (0, 101):
+            client, dataset, _, calls, _ = self.client(count)
+            with self.assertRaises(ProviderError):
+                client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+            self.assertEqual([c[0]["action"] for c in calls], ["datasets.get"])
+
+    def test_failure_retention_no_hidden_retry_and_all_failed_wrapper(self):
+        for failures in ((0, 49, 99), tuple(range(100))):
+            client, dataset, traces, calls, cache = self.client(100, failures=failures)
+            result = client.run_experiment(
+                "batch", dataset, idempotency_key="batch-fixed-01"
+            )
+            self.assertEqual(
+                [e["trace_id"] for e in result["errors"]], [traces[i] for i in failures]
+            )
+            self.assertTrue(
+                all(set(e) == {"trace_id", "code"} for e in result["errors"])
+            )
+            self.assertEqual(len(result["reviews"]), 100 - len(failures))
+            self.assertEqual(len(cache), 100 - len(failures))
+            self.assertEqual(
+                len([c for c in calls if c[0]["action"] == "reviews.run"]), 100
+            )
+            if len(failures) == 100:
+                self.assertIsNone(result["experiment"])
+                self.assertEqual(len(calls), 101)
+            else:
+                self.assertEqual(
+                    calls[-1][0]["data"]["review_ids"],
+                    [r["id"] for r in result["reviews"]],
+                )
+
+    def test_cancellation_and_old_server_read_failure_propagate(self):
+        from kuma.errors import KumaError
+
+        client, dataset, _, calls, cache = self.client(100, cancel=3)
+        with self.assertRaises(KeyboardInterrupt):
+            client.run_experiment("batch", dataset, idempotency_key="batch-fixed-01")
+        self.assertEqual(len(cache), 3)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[-1][0]["action"], "reviews.run")
+        client, dataset, _, calls, _ = self.client(100, reject_read=True)
+        with self.assertRaises(KumaError):
+            client.run_experiment("batch", dataset, idempotency_key="batch-fixed-01")
+        self.assertEqual([c[0]["action"] for c in calls], ["datasets.get"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

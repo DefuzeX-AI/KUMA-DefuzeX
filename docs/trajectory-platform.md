@@ -300,7 +300,7 @@ is added to the SDK.
 | `save_requirements(requirements)` | Validated complete profile; returns `{id, kind, content_sha256, summary}`. |
 | `upload(submission, agent_version=None, case_id=None, tags=None)` | Prepared submission; optional nonblank version ≤80, case ID ≤128 and ≤32 tags of 1–120 characters. Returns a trace receipt. A case ID explicitly identifies the same task across versions. |
 | `evaluate(trace_id, idempotency_key=..., limits=None)` | Owned trace ID and explicit 8–200 character logical request key (`A–Z a–z 0–9 . _ : -`, first character alphanumeric). Optional integer budgets: `decisions` 1–12 (default 6 provider calls), `seconds` 1–900 (default 120 wall-clock seconds), `source_characters` 1000–4194304 (default 4194304 unique source characters), `chunk_characters` 1000–350000 (default 240000 primary source characters per call, including task/capture anchors). Legacy `tool_calls` 1–24/default 12 and `evidence_characters` 1000–120000/default 40000 continue to bound optional read tools; the process driver uses direct source windows. Deployment timeout/lease constraints can reduce accepted seconds. Returns a completed report or explicit stopped artifact. |
-| `run_experiment(name, dataset_id, idempotency_key=..., limits=None)` | Nonblank name ≤200, owned frozen dataset, explicit run key and optional per-trace budgets. Sequentially reviews ≤50 traces; deterministic child keys recover previous outcomes on explicit resume. Returns `{experiment, reviews, errors}`. Experiment is null when no review artifact exists; errors contain only trace ID and safe category. No Agent execution or ranking. |
+| `run_experiment(name, dataset_id, idempotency_key=..., limits=None)` | Nonblank name ≤200, owned frozen dataset, explicit run key and optional per-trace budgets. Sequentially reviews ≤100 traces; deterministic child keys recover previous outcomes on explicit resume. Returns `{experiment, reviews, errors}`. Experiment is null when no review artifact exists; errors contain only trace ID and safe category. No Agent execution or ranking. |
 | `export(kind, identity)` | One of requirements/traces/reviews/datasets/experiments/feedback and an owned ID. Returns hash-verified JSON bytes ≤6 MiB, preserving original numeric values. Caller owns saving. |
 | `request(action, data, idempotency_key=None)` | Explicit action below and finite action data. Returns the detached result. Review keys are mandatory; other calls use a fresh transport request ID if omitted. No automatic pagination. |
 
@@ -317,6 +317,15 @@ imports, reads and human feedback do not invoke Judge or consume that fee. Inter
 continues using existing integer units; the SDK never multiplies your displayed balance.
 
 ## Consume an experiment result
+
+The single-dataset batch limit is 100 traces, processed serially, not concurrently.
+It requires a compatible server; upgrading the SDK alone does not enable more
+than 50 traces on an older server. A batch is not an aggregate multi-report summary:
+this limit neither defines nor increases a separate aggregate-report limit.
+Each trace keeps its stable child request key. Explicit reruns preserve prior
+outcomes under the server's idempotency contract; the SDK does not retry failed
+reviews automatically or promise zero fees for a new key. Cancellation stops
+further requests without undoing completed remote work.
 
 On normal return, `run_experiment` always returns a dictionary with exactly
 `experiment`, `reviews`, and `errors`; never test `result is None`.
@@ -360,9 +369,9 @@ complete argument, exception and side-effect contract.
 | `traces.import` | SDK uses `{submission, agent_version, case_id, tags}`. Browser may instead supply `{source, requirements_id, agent_version, case_id, tags}` with raw ordered events/native bundle and a saved requirements ID. Prepared source already binds requirements, so its requirements ID must be null/omitted. |
 | `<kind>.get`, `<kind>.export` | `{id}` for any of the six categories. |
 | `<kind>.list` | Optional `limit` (1–100, default 20), `cursor` (null or ≤4096), `query` (name substring ≤200), `task_type` (exact ≤120), `agent_version` (exact ≤80), `tag` (exact ≤120). Unknown fields are rejected. Returns metadata-only `items` and nullable `next_cursor`. Writes commit synchronously; listing reads committed, owner-bound documents with stable keyset pagination and the supplied kind/filters. Pass the returned cursor unchanged with the same filters. |
-| `datasets.create` | `{name, trace_ids}`; nonblank name ≤200 and 1–50 unique owned IDs. Immutable ordered snapshot. |
+| `datasets.create` | `{name, trace_ids}`; nonblank name ≤200 and 1–100 unique owned IDs. Immutable ordered snapshot. |
 | `reviews.run` | `{trace_id, limits?}`; normally call `evaluate`. |
-| `experiments.create` | `{name, dataset_id, review_ids}`; 1–50 unique owned reviews from that dataset. Missing/stopped cases remain visible. |
+| `experiments.create` | `{name, dataset_id, review_ids}`; 1–100 unique owned reviews from that dataset. Missing/stopped cases remain visible. |
 | `experiments.compare` | `{baseline_id, candidate_id}`. Only unique matching case IDs with identical requirements/Judge revisions and completed reviews are compared. Reports gaps and category deltas; no overall winner or retry penalty. |
 | `feedback.submit` | `{review_id, labels}`. Start from the report's blank `process_labels`; inspect evidence, fill each `expected` and set `label_source="human"`. Backend records the authenticated actor. This is a human declaration, not certified independence. |
 
