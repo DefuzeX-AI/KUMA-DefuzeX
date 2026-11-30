@@ -5,6 +5,68 @@ supported instrumentation, records actual ended calls and automatically saves a
 redacted local capture. A later installed-SDK command exports or explicitly reviews
 that capture. You do not construct ATIF, convert events or create a requirements file.
 
+## Local ATIF assembly
+
+Use `capture_to_atif` on a finalized capture when another tool needs ATIF JSON.
+Harbor is not a dependency: conversion uses the standard library and existing KUMA
+preparation/privacy checks, retaining Python 3.10+ compatibility. It targets exactly
+ATIF-v1.8; existing imports of ATIF 1.0..1.8 are unchanged.
+
+```python
+from kuma import capture_to_atif
+from kuma.trajectory_atif import prepare_atif
+
+# `recorded` is your completed capture session, not an active Agent invocation.
+source = recorded.export()
+atif = capture_to_atif(source, agent_name="MyAgent", agent_version="2026.11")
+bundle = prepare_atif(source["requirements"]["objective"], atif)
+# Both calls are local. Persisting or uploading is a separate explicit action.
+```
+
+For a previously exported capture file, see
+[the standalone example](../examples/capture_to_atif.py):
+
+```bash
+python examples/capture_to_atif.py capture.json --agent-name MyAgent --agent-version 2026.11 > trajectory.json
+```
+
+The original capture is never changed. Agent name/version are caller declarations,
+not identities inferred from the model. No synthetic session, reasoning, token/cost
+totals, completion outcome or tool success is added. `prepare_atif` and explicit
+`KumaClient.trajectory().upload_atif` can consume the result under their existing limits.
+
+- One retained model invocation becomes one step, not one step per span. Workflow
+  containers and repeated input histories are not replayed as new activity.
+- Only explicit tool-call IDs in the same trace associate results. Reused IDs need
+  an unambiguous recorded parent-model relationship; names/timing alone never link
+  tools. Multiple actual executions remain separate observations, not inferred retries.
+- Source spans retain exact trace/span/parent IDs, timestamps, statuses and model/tool
+  input/output in step/observation `extra.kuma.source_span`. Unassociated tools,
+  containers and models without output remain in root `extra.kuma_capture.unmapped_spans`
+  with stable reasons. Capture gaps/status stay in `observation_metadata`.
+- Step order is deterministic start-time then trace/span identity, a presentation
+  order only. It does not linearize parallel causality or invent subagents.
+- Explicit text stays text. Structured/null/media outputs use labeled canonical-JSON
+  text; the original typed body remains in metadata. Media references are not fetched,
+  decoded or interpreted. Unsupported body layouts remain intact, but their tool
+  proposals may not be projected. Consumers must consult projection reasons and
+  original typed source metadata rather than treat every rendered message as prose.
+- Empty captures and captures with no recorded model output fail safely rather than
+  invent an empty step. Historical role/name-only message metadata remains unmapped
+  even if an older capture labeled it present; explicit null/empty content is distinct.
+  Four-MiB/depth-32 preparation limits apply to the complete
+  projection; extra metadata can make a large capture exceed those limits. No truncation.
+- Default redaction cannot restore previously removed content. Marked raw captures
+  require `redact_sensitive=False` on export, conversion and any later operation;
+  each outer operation warns before retaining plaintext. The example exposes the
+  explicit `--no-redact-sensitive` option. Logs/errors never include the body.
+
+The root derived trajectory coordinate binds the selected (protected or explicitly
+raw) capture plus Agent declaration; `source_sha256` binds the selected capture JSON,
+not unavailable original secrets. Changing declarations changes the derived coordinate.
+Uninstrumented activity remains unknown; a valid ATIF document is not a completeness
+or behavioral-success claim.
+
 ## Normal use
 
 Install the extra matching your Agent, for example:

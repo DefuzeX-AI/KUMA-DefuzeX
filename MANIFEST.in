@@ -9,6 +9,8 @@ include tools/verify_trajectory.py
 recursive-include tools/fixtures/trajectory *.json
 
 include examples/capture_lifecycle.py
+include examples/capture_to_atif.py
+include tools/verify_capture_atif.py
 include examples/instrumented_observation.py
 include examples/requirements-instrumentation.txt
 include tools/verify_capture.py

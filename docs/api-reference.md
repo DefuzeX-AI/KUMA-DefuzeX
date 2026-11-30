@@ -566,6 +566,27 @@ See [capture lifecycle](capture-lifecycle.md) and [trajectory workspace](traject
 for complete workflows and serialized field bounds. Local preparation does not
 verify that user declarations are true. Hosted operations remain explicit.
 
+### capture_to_atif
+
+Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, execution or upload.
+
+<!-- api-parameters:capture_to_atif:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `document` | Mapping[str, Any] | Required | Finalized session.export() object or decoded saved capture JSON; never a filename. Original data remains unchanged. |
+| `agent_name` | str | Required | Caller-declared nonblank Agent name, at most 200 characters; explicitly labeled as a declaration, not observed identity. |
+| `agent_version` | str | Required | Caller-declared nonblank Agent version, at most 200 characters; never inferred from a model name. |
+| `redact_sensitive` | bool | `True` | Default bounded redaction; marked raw captures require explicit False with a content-free warning. Previously redacted content cannot be recovered. |
+
+<!-- api-parameters:capture_to_atif:end -->
+
+**Returns:** Detached ATIF-v1.8 dict. Model calls with recorded outputs become steps; explicit tool-call IDs associate actual results. Container spans and unassociated or missing-output spans remain in `extra.kuma_capture.unmapped_spans`. Structured/media values are labeled canonical-JSON text, with original typed bodies preserved in source metadata.
+
+**Raises:** ValidationError on invalid declaration/capture, no projectable model output, or existing four-MiB/depth-32 preparation bounds. No truncation or fake empty step.
+
+**Side Effects:** RawContentWarning only for False; no I/O, upload, execution, media fetching or framework import. Use [the local assembly guide](capture-lifecycle.md#local-atif-assembly) for provenance, ordering and privacy limitations.
+
 ### capture
 
 Record normal Agent execution and save locally; never implicitly upload or Judge.

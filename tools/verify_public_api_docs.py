@@ -39,6 +39,12 @@ class PublicApi:
 
 CAPTURE_TRAJECTORY_APIS = (
     PublicApi(
+        "capture_to_atif",
+        "src/kuma/capture_atif.py",
+        "capture_to_atif",
+        check_signature_values=True,
+    ),
+    PublicApi(
         "CaptureSession.bind",
         "src/kuma/capture.py",
         "CaptureSession.bind",
@@ -671,6 +677,7 @@ def _validate_capture_trajectory_inventory() -> list[str]:
     }
     for module in (
         "capture",
+        "capture_atif",
         "trajectory",
         "trajectory_client",
         "trajectory_capture",
