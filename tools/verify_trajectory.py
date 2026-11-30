@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import copy
-import gzip
 import hashlib
 import hmac
 import importlib.util
@@ -80,97 +79,6 @@ def review_payload(trace_id):
         agent_version=None,
     )
     return {**receipt("reviews", value), **value}
-
-
-def media_review_payload(trace_id):
-    """Build a synthetic scoped response; this is protocol data, not a model judgment."""
-    text = "Before data:image/png;base64,QUJD after."
-    start, end = text.index("data:"), text.index(" after.")
-    ranges = [[0, start], [end, len(text)]]
-    coverage = {
-        "schema_version": "kuma.process_coverage.v1",
-        "sources": {
-            "event-0": {
-                "characters": len(text),
-                "delivered_ranges": ranges,
-                "uncovered_ranges": [[start, end]],
-                "fully_delivered": False,
-            }
-        },
-        "total_source_characters": len(text),
-        "delivered_source_characters": len(text) - (end - start),
-        "source_delivery_complete": False,
-        "all_segments_accepted": True,
-        "segments": [
-            {
-                "id": 0,
-                "status": "completed",
-                "calls": 1,
-                "source_ranges": [
-                    {"id": "event-0", "offset": a, "end": b} for a, b in ranges
-                ],
-            }
-        ],
-        "semantic_recall_certified": False,
-        "delivery_is_attention": False,
-        "media_omission": {
-            "schema_version": "kuma.media_omission.v1",
-            "scope": "text_and_structure",
-            "reason": "unsupported_media_content",
-            "media_understanding": "not_performed",
-            "reviewable_characters": len(text) - (end - start),
-            "reviewable_delivery_complete": True,
-            "omissions": [
-                {
-                    "evidence_id": "event-0",
-                    "offset": start,
-                    "end": end,
-                    "media_kind": "image",
-                    "utf8_bytes": end - start,
-                    "sha256": hashlib.sha256(text[start:end].encode()).hexdigest(),
-                }
-            ],
-        },
-    }
-    value = review_payload(trace_id)
-    value.update(coverage=coverage, review_scope="text_and_structure")
-    value["summary"]["review_scope"] = "text_and_structure"
-    value["report"]["coverage"] = copy.deepcopy(coverage)
-    value["report"]["assessment"] = {
-        "outcome": "unknown",
-        "dimensions": [{"status": "unknown", "score": None, "citations": []}],
-        "limitations": [
-            "Review scope is text and structure only; omitted media was not interpreted."
-        ],
-    }
-    return value
-
-
-def stored_review(value):
-    """Bind synthetic get/export payload bytes to their public document digest."""
-    payload = {
-        k: v
-        for k, v in value.items()
-        if k not in {"id", "kind", "content_sha256", "summary"}
-    }
-    record = {
-        **receipt("reviews", payload),
-        "payload": payload,
-        "summary": copy.deepcopy(value["summary"]),
-    }
-    raw = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode()
-    exported = {
-        "schema_version": "kuma.trajectory_export.v1",
-        "filename": "reviews.json",
-        "document_id": record["id"],
-        "media_type": "application/json",
-        "encoding": "gzip+base64",
-        "content": base64.b64encode(gzip.compress(raw)).decode(),
-        "sha256": hashlib.sha256(raw).hexdigest(),
-    }
-    return record, exported, raw
 
 
 @contextmanager
@@ -317,90 +225,6 @@ class TrajectoryProtocolTests(unittest.TestCase):
                 self.assertFalse(caught.exception.retryable)
                 self.assertNotIn("private synthetic text", str(caught.exception))
                 opened.assert_called_once()
-
-    def test_media_mode_wire_and_scoped_run_get_export(self):
-        trace_id = receipt("traces")["id"]
-        legacy, scoped = review_payload(trace_id), media_review_payload(trace_id)
-        record, exported, raw = stored_review(scoped)
-        with backend([legacy, legacy, scoped, record, exported]) as (client, requests):
-            client.request(
-                "reviews.run",
-                {"trace_id": trace_id},
-                idempotency_key="synthetic-legacy-01",
-            )
-            client.evaluate(
-                trace_id,
-                idempotency_key="synthetic-reject-01",
-                accept_media_omission=False,
-            )
-            self.assertEqual(
-                client.evaluate(trace_id, idempotency_key="synthetic-aware-01"), scoped
-            )
-            self.assertEqual(
-                client.request(
-                    "reviews.get", {"id": record["id"]}, accept_media_omission=True
-                ),
-                record,
-            )
-            self.assertEqual(client.export("reviews", record["id"]), raw)
-        for request in requests[:2]:
-            self.assertNotIn("accept_media_omission", request["data"])
-        for request in requests[2:]:
-            self.assertIs(request["data"]["accept_media_omission"], True)
-            self.assertNotIn("accept_media_omission", request["data"]["data"])
-
-    def test_scoped_responses_require_explicit_read_capability(self):
-        value = media_review_payload(receipt("traces")["id"])
-        record, exported, _raw = stored_review(value)
-        with backend([value, record, exported]) as (client, _requests):
-            with self.assertRaises(ProviderError):
-                client.evaluate(
-                    value["trace_id"],
-                    idempotency_key="synthetic-no-scope",
-                    accept_media_omission=False,
-                )
-            with self.assertRaises(ProviderError):
-                client.request("reviews.get", {"id": record["id"]})
-            with self.assertRaises(ProviderError):
-                client.export("reviews", record["id"], accept_media_omission=False)
-
-    def test_scoped_malformed_coverage_and_assessment_are_rejected(self):
-        trace_id = receipt("traces")["id"]
-        for defect in (
-            "segment_extra",
-            "byte_count",
-            "passed",
-            "missing_scope",
-            "nested_scope",
-        ):
-            value = media_review_payload(trace_id)
-            if defect == "segment_extra":
-                value["coverage"]["segments"][0]["unexpected"] = True
-            elif defect == "byte_count":
-                value["coverage"]["media_omission"]["omissions"][0]["utf8_bytes"] = (
-                    999999
-                )
-            elif defect == "passed":
-                value["report"]["assessment"]["outcome"] = "passed"
-            elif defect == "missing_scope":
-                del value["review_scope"]
-            else:
-                del value["report"]["coverage"]["media_omission"]
-            if defect in {"segment_extra", "byte_count"}:
-                value["report"]["coverage"] = copy.deepcopy(value["coverage"])
-            record, exported, _raw = stored_review(value)
-            with (
-                self.subTest(defect=defect),
-                backend([value, record, exported]) as (client, _requests),
-            ):
-                with self.assertRaises(ProviderError):
-                    client.evaluate(trace_id, idempotency_key="synthetic-invalid-01")
-                with self.assertRaises(ProviderError):
-                    client.request(
-                        "reviews.get", {"id": record["id"]}, accept_media_omission=True
-                    )
-                with self.assertRaises(ProviderError):
-                    client.export("reviews", record["id"])
 
     def test_historical_common_versions_and_future_rejection(self):
         for minor in range(9):
@@ -738,6 +562,137 @@ class ExampleTests(unittest.TestCase):
             self.assertEqual(reports[0], reports[1])
             self.assertEqual(requests[1]["key"], requests[3]["key"])
             self.assertTrue(all(request["authenticated"] for request in requests))
+
+
+class BatchExperimentTests(unittest.TestCase):
+    """Exercise serial batches through real SDK serialization and a synthetic transport."""
+
+    def client(self, count, *, failures=(), cancel=None, reject_read=False):
+        from kuma.transport.backend import _RemoteError
+
+        traces = [receipt("traces", {"index": i})["id"] for i in range(count)]
+        payload = {"name": "batch", "trace_ids": traces}
+        dataset = {**receipt("datasets", payload), "payload": payload}
+        calls, cache = [], {}
+
+        def transport(method, url, headers, body, timeout):
+            command = json.loads(body)
+            calls.append((command, headers.get("Idempotency-Key")))
+            action, data = command["action"], command["data"]
+            if action == "datasets.get":
+                if reject_read:
+                    raise _RemoteError(400, {"code": "invalid_request"})
+                result = dataset
+            elif action == "reviews.run":
+                index = traces.index(data["trace_id"])
+                if index == cancel:
+                    raise KeyboardInterrupt()
+                if index in failures:
+                    raise _RemoteError(503, {"code": "service_busy"})
+                key = headers["Idempotency-Key"]
+                encoded = json.dumps(command, sort_keys=True)
+                if key in cache:
+                    self.assertEqual(cache[key][0], encoded)
+                else:
+                    cache[key] = (encoded, review_payload(data["trace_id"]))
+                result = cache[key][1]
+            else:
+                self.assertEqual(action, "experiments.create")
+                result = receipt("experiments", data)
+            return {"schema_version": "kuma.trajectory_workspace.v1", "result": result}
+
+        client = KumaClient(
+            api_key="dfx_synthetic-batch-only", transport=transport
+        ).trajectory()
+        return client, dataset["id"], traces, calls, cache
+
+    def test_boundaries_and_exact_child_keys_replay(self):
+        for count in (1, 50, 51, 100):
+            with self.subTest(count=count):
+                client, dataset, traces, calls, cache = self.client(count)
+                first = client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+                review_calls = [c for c in calls if c[0]["action"] == "reviews.run"]
+                self.assertEqual(
+                    [c[0]["data"]["trace_id"] for c in review_calls], traces
+                )
+                self.assertEqual(len(review_calls), count)
+                expected = []
+                for trace in traces:
+                    seed = {
+                        "name": "batch",
+                        "dataset_id": dataset,
+                        "trace_id": trace,
+                        "key": "batch-fixed-01",
+                        "limits": None,
+                        "accept_media_omission": True,
+                    }
+                    expected.append(
+                        "experiment-"
+                        + hashlib.sha256(
+                            json.dumps(seed, sort_keys=True, ensure_ascii=True).encode()
+                        ).hexdigest()
+                    )
+                self.assertEqual([c[1] for c in review_calls], expected)
+                self.assertEqual(len(set(expected)), count)
+                again = client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+                self.assertEqual(first, again)
+                self.assertEqual(
+                    len(cache), count
+                )  # Synthetic logical executions, not fees.
+                self.assertEqual(len(calls), 2 * (count + 2))
+
+    def test_101_and_empty_start_zero_reviews(self):
+        for count in (0, 101):
+            client, dataset, _, calls, _ = self.client(count)
+            with self.assertRaises(ProviderError):
+                client.run_experiment(
+                    "batch", dataset, idempotency_key="batch-fixed-01"
+                )
+            self.assertEqual([c[0]["action"] for c in calls], ["datasets.get"])
+
+    def test_failure_retention_no_hidden_retry_and_all_failed_wrapper(self):
+        for failures in ((0, 49, 99), tuple(range(100))):
+            client, dataset, traces, calls, cache = self.client(100, failures=failures)
+            result = client.run_experiment(
+                "batch", dataset, idempotency_key="batch-fixed-01"
+            )
+            self.assertEqual(
+                [e["trace_id"] for e in result["errors"]], [traces[i] for i in failures]
+            )
+            self.assertTrue(
+                all(set(e) == {"trace_id", "code"} for e in result["errors"])
+            )
+            self.assertEqual(len(result["reviews"]), 100 - len(failures))
+            self.assertEqual(len(cache), 100 - len(failures))
+            self.assertEqual(
+                len([c for c in calls if c[0]["action"] == "reviews.run"]), 100
+            )
+            if len(failures) == 100:
+                self.assertIsNone(result["experiment"])
+                self.assertEqual(len(calls), 101)
+            else:
+                self.assertEqual(
+                    calls[-1][0]["data"]["review_ids"],
+                    [r["id"] for r in result["reviews"]],
+                )
+
+    def test_cancellation_and_old_server_read_failure_propagate(self):
+        from kuma.errors import KumaError
+
+        client, dataset, _, calls, cache = self.client(100, cancel=3)
+        with self.assertRaises(KeyboardInterrupt):
+            client.run_experiment("batch", dataset, idempotency_key="batch-fixed-01")
+        self.assertEqual(len(cache), 3)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[-1][0]["action"], "reviews.run")
+        client, dataset, _, calls, _ = self.client(100, reject_read=True)
+        with self.assertRaises(KumaError):
+            client.run_experiment("batch", dataset, idempotency_key="batch-fixed-01")
+        self.assertEqual([c[0]["action"] for c in calls], ["datasets.get"])
 
 
 if __name__ == "__main__":

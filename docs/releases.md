@@ -6,6 +6,17 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.7.3 candidate
+
+This optional patch raises the single-dataset `run_experiment` limit from 50
+to 100 traces on compatible servers. Reviews remain serial, with stable per-trace
+child keys, explicit per-item errors and unchanged cancellation semantics.
+Oversized datasets are rejected before any review request. Older servers may
+still reject batches above 50; an SDK upgrade alone does not change server limits.
+This is not an increase to a separate aggregate-report limit, concurrency or a
+shared model budget. Existing capture and ATIF behavior is unchanged.
+This candidate is not evidence of publication or server deployment.
+
 ## 0.7.2 candidate
 
 This optional patch adds `capture_to_atif` for local ATIF-v1.8 JSON assembly

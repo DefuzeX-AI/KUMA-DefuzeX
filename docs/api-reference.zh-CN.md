@@ -1039,7 +1039,7 @@ Review each frozen dataset trace sequentially and preserve failed/missing cases.
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `name` | str | Required | Nonblank experiment label up to 200 characters, frozen by the server. |
-| `dataset_id` | str | Required | Owned dataset document with 1..50 ordered trace IDs. |
+| `dataset_id` | str | Required | Owned dataset document with 1..100 ordered trace IDs. |
 | `idempotency_key` | str | Required | Required run identity; deterministic child keys recover completed trace reviews on explicit rerun. Changing name, dataset or limits changes children. |
 | `limits` | Mapping[str, Any] \| None | `None` | Optional per-trace budgets, forwarded unchanged to evaluate. |
 | `accept_media_omission` | bool | `True` | Permit scoped reviews. False retains legacy child-key derivation. True adds the mode to generated child keys; switching mode creates new logical child reviews and may incur another fee. |
@@ -1057,7 +1057,7 @@ Review each frozen dataset trace sequentially and preserve failed/missing cases.
 
 **Security/Privacy:** Uses the existing authenticated trajectory boundary; errors contain safe categories, not exception text. Returned reviews remain caller-owned data.
 
-**Side Effects:** One dataset read, up to 50 explicit review requests and, only if reviews exist, one experiment write. No experiment is saved when every evaluation raises. Each newly completed review can charge its configured Judge fee; storage is separate. Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.
+**Side Effects:** One dataset read, up to 100 explicit review requests and, only if reviews exist, one experiment write. No experiment is saved when every evaluation raises. Each newly completed review can charge its configured Judge fee; storage is separate. Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.
 
 ### prepare_review
 
