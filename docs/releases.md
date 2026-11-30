@@ -6,6 +6,19 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.7.2 candidate
+
+This optional patch adds `capture_to_atif` for local ATIF-v1.8 JSON assembly
+from a completed capture. Recorded model calls and explicitly associated tool
+results retain their source spans; containers, missing associations and capture
+gaps remain explicit rather than becoming invented activity. Agent name/version
+are caller declarations, not inferred identities. The original capture is unchanged.
+
+The conversion requires no Harbor or instrumentation dependency, performs no
+upload or model call, and preserves the existing default redaction and explicit
+raw-content warning policy. Existing historical ATIF imports are unchanged.
+This candidate is not evidence of publication.
+
 ## 0.5.5 candidate
 
 This optional patch preserves known ATIF 1.0 through 1.8 source versions and
