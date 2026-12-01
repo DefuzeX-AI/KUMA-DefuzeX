@@ -378,11 +378,16 @@ dataset_id = "<owned dataset ID>"
 result = workspace.run_experiment(
     "Regression checks", dataset_id,
     idempotency_key="regression-checks-20261130",
-    progress_path=Path("experiment-progress.json"),
+    progress_path=Path.cwd().resolve() / "experiment-progress.json",
     on_progress=lambda progress: print(progress["revision"]),
 )
 ```
 
+Pass a canonical real local parent directory, resolving a trusted existing parent
+before appending the checkpoint filename. For example, a controlled temporary
+directory may use `Path(directory).resolve() / "progress.json"`; this handles
+platform aliases such as macOS `/var` pointing to `/private/var`. Do not resolve
+an untrusted checkpoint or follow caller-supplied links to bypass validation.
 The parent directory must already exist on a local filesystem. Links, reparse
 points, mount crossings, malformed/future checkpoints and existing unrelated
 files are rejected, never replaced. Short cross-process locks and revision

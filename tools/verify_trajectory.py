@@ -887,7 +887,7 @@ class StorageProgressTests(unittest.TestCase):
                 calls,
             ),
         ):
-            path = Path(directory) / "progress.json"
+            path = Path(directory).resolve() / "progress.json"
 
             def notify(value):
                 if value["items"][0]["state"] == "completed":
@@ -953,7 +953,7 @@ class StorageProgressTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             options = {
                 "idempotency_key": "public-recovery-01",
-                "progress_path": Path(directory) / "progress.json",
+                "progress_path": Path(directory).resolve() / "progress.json",
             }
             with self.assertRaises(KeyboardInterrupt):
                 client.run_experiment("uncertain", dataset["id"], **options)
