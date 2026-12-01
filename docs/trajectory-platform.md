@@ -361,11 +361,78 @@ error codes rather than logging raw exceptions, credentials or full report bodie
 See the [API reference](api-reference.md#trajectoryclientrun_experiment) for the
 complete argument, exception and side-effect contract.
 
+### Durable experiment recovery
+
+Pass `progress_path` to retain local progress when final archive creation, a
+callback, or the calling process fails. Without it, existing calls, child keys,
+wire requests and return values are unchanged. This is a local checkpoint, not
+a server-side job or a background worker. Work remains sequential, up to 100 traces.
+
+```python
+from pathlib import Path
+from kuma import KumaClient
+
+workspace = KumaClient().trajectory()
+# Replace with the owned dataset ID returned by datasets.create.
+dataset_id = "<owned dataset ID>"
+result = workspace.run_experiment(
+    "Regression checks", dataset_id,
+    idempotency_key="regression-checks-20261130",
+    progress_path=Path("experiment-progress.json"),
+    on_progress=lambda progress: print(progress["revision"]),
+)
+```
+
+The parent directory must already exist on a local filesystem. Links, reparse
+points, mount crossings, malformed/future checkpoints and existing unrelated
+files are rejected, never replaced. Short cross-process locks and revision
+compare-and-swap protect local transitions; no lock is held across HTTP or
+callbacks. Concurrent coordinators can encounter a conflict and must reload;
+their same-key requests still rely on server idempotency. This is not protection
+against a hostile filesystem administrator or a promise beyond filesystem
+power-loss guarantees. On Windows, keep the parent directory's inherited ACL
+private; on POSIX the checkpoint and lock must be owner-only regular files.
+
+The checkpoint stores only IDs, generated request keys, binding hashes, revision,
+states and closed error codes. It does not contain the experiment name, limits,
+credential, trace/report bodies or raw content. Binding covers the normalized
+service origin/path, actual credential fingerprint, original parameters and
+dataset content/order. Credential rotation or policy changes cause an explicit
+conflict: do not edit the checkpoint to bypass server ownership.
+
+Repeat the call with the same path and parameters to resume. Saved completed or
+stopped artifacts are fetched with the original privacy/media settings and their
+trace/hash validated; deleted or inconsistent artifacts stop recovery rather
+than triggering another Judge. Unknown network outcomes retain `prepared` and
+can only replay the original key. Previously recorded explicit rejections are
+not automatically retried. Review IDs survive a failed final archive operation.
+
+To request a new attempt for a selected failed/stopped item, additionally pass
+`retry_failed={trace_id: "attempt-20261130-2"}`. This can incur another fee. Reusing
+that token resumes its attempt, including GET-only recovery after completion.
+A different token for a completed success, or any new token for an uncertain
+prepared request, is rejected before another review is sent. Successful items
+are never resubmitted as a side effect of retrying another item.
+An explicit terminal rejection is not evidence of zero model work: for example,
+final artifact storage can fail after model execution. Selecting a new attempt
+does not refund prior provider work or guarantee no additional cost.
+
+Callbacks receive a detached snapshot only after it is durably saved, outside
+the file lock. An ordinary callback exception becomes
+`experiment_progress_callback_failed` without exception text or a chained
+secret. Cancellation propagates unchanged. Both retain the latest saved state;
+neither cancels remote Judge work that already started. Filesystem failures stop
+further requests. Do not put secrets in attempt tokens or callback logs.
+
 ## Action data
 
 | Actions | Exact data |
 | --- | --- |
 | `requirements.save` | `{requirements}`. |
+| `workspace.usage` | `{}`; owner-only seven-kind storage snapshot, not a reservation. |
+| `artifacts.delete_preview` | `{kind, id}`; metadata-only advisory preview for one owned immutable artifact. |
+| `artifacts.delete` | `{kind, id, expected_content_sha256}`; delete one owned workspace document only if its digest still matches. |
+| `traces.delete` | `{id}`; existing trace-only deletion protocol remains unchanged. |
 | `traces.import` | SDK uses `{submission, agent_version, case_id, tags}`. Browser may instead supply `{source, requirements_id, agent_version, case_id, tags}` with raw ordered events/native bundle and a saved requirements ID. Prepared source already binds requirements, so its requirements ID must be null/omitted. |
 | `<kind>.get`, `<kind>.export` | `{id}` for any of the six categories. |
 | `<kind>.list` | Optional `limit` (1–100, default 20), `cursor` (null or ≤4096), `query` (name substring ≤200), `task_type` (exact ≤120), `agent_version` (exact ≤80), `tag` (exact ≤120). Unknown fields are rejected. Returns metadata-only `items` and nullable `next_cursor`. Writes commit synchronously; listing reads committed, owner-bound documents with stable keyset pagination and the supplied kind/filters. Pass the returned cursor unchanged with the same filters. |
@@ -380,6 +447,75 @@ Details add `payload` to a receipt. Completed review results additionally contai
 `requirements_sha256`, `case_id`, `agent_version`. Attempts contain serving provider/model,
 actual token usage, latency and attempt count; no private instructions or credentials.
 Stopped work has no successful report and must never become a failing Agent score.
+
+### Owner storage and selective deletion
+
+Use the existing `workspace.request()` interface; no new client or CLI is required:
+
+```python
+usage = workspace.request("workspace.usage", {})
+preview = workspace.request("artifacts.delete_preview", {
+    "kind": "traces", "id": trace_id,
+})
+# Inspect the preview and explicitly decide whether to remove this document.
+if preview["exists"]:
+    result = workspace.request("artifacts.delete", {
+        "kind": "traces", "id": trace_id,
+        "expected_content_sha256": preview["content_sha256"],
+    })
+```
+
+`kind` is exactly one of `requirements`, `traces`, `reviews`, `datasets`,
+`feedback`, `experiments`, `reports`; the ID must have the same kind. Supporting
+deletion of a reports coordinate does not add report creation/read APIs here.
+Usage and preview use `sdk:read`; delete uses `sdk:observe`. All remain owner-only.
+Raw-content permission is not needed to delete because no original content is read
+back. There is no automatic retry or Judge/model call for these actions.
+
+Usage schema `kuma.workspace_usage.v1` includes integer `documents` and `bytes`,
+`limits` and `remaining` objects with those same keys, and `by_kind` in the order
+above. Each row is `{kind, documents, bytes}`; sums equal totals and remaining is
+`max(0, limit-used)`. Counters are strict nonnegative signed-64-bit integers;
+limits are positive. `admission="minimum_bound_not_reserved"` explicitly means
+that this snapshot and the pre-Judge minimum-size check are **not storage
+reservations**. Concurrent writes or final artifact size can still prevent saving.
+It exposes no global usage, other owners or content; it does not expand quota.
+
+Preview schema `kuma.artifact_delete_preview.v1` contains exactly `id`, `kind`,
+`exists`, `content_sha256`, `reclaimable_bytes`, `dependents`, `effects`,
+`dependency_scan_complete` plus `schema_version`. `exists` and scan completeness
+are strict Booleans. Missing owned targets have null hash and zero reclaimable
+bytes. Dependents are the same seven ordered `{kind, count}` rows, with bounded
+nonnegative counts and no names/IDs/bodies. An incomplete scan means zero is not
+proof of no dependencies. `effects` is an ordered subset of:
+`selected_document_unavailable`, `retained_snapshots_unchanged`,
+`dependent_new_operations_may_fail`, `running_reviews_not_cancelled`,
+`cached_operation_results_retained`.
+
+Preview is advisory, not a lock spanning two requests. Delete binds
+`expected_content_sha256` to the immutable ID and the server's actual stored
+target. Response is exactly `{id, kind, deleted}` with a strict Boolean; repeating
+a valid missing owned target returns false. Foreign/cross-kind requests remain
+safe errors. Only the selected workspace row is removed and its quota reclaimed.
+**This is not all-copy erasure:** idempotency responses and billing/audit records
+remain and an old same-key operation may replay a cached result. There is no
+cascade or running-Judge cancellation. Self-contained retained reports/reviews
+remain readable; new operations requiring the deleted source can fail with 404.
+
+### Optional recorded Agent identity summary
+
+New review receipts may contain `summary.agent_identity`, a closed hash-only
+`kuma.review_agent_identity.v1` object. Legacy absence remains valid; unavailable
+does not mean an Agent is invalid or that no execution occurred. Both alternatives
+include `status`, `trace_content_sha256` and `review_content_sha256`. Available
+metadata additionally has `source="recorded_atif_root"`, `source_pointer="/agent"`
+and `agent_declaration_sha256`. Unavailable metadata instead has exactly one
+`reason`: `missing_declaration`, `invalid_declaration`, `declaration_size_limit`,
+`conflicting_declaration` or `redacted_declaration`. Hashes bind the retained
+review and source; get/run also check the source coordinate when available.
+This is a retained declaration, **not authenticated Agent identity or proof of
+execution**. Unknown versions/fields or contradictory hashes are rejected; the
+client neither fetches a missing source nor backfills historical identity.
 
 Reports separate calling issues, improvement opportunities, reasonable retries, useful actions
 and insufficient evidence. They preserve citations, zero-based event indices, recorded turn

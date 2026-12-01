@@ -871,5 +871,174 @@ class BatchExperimentTests(unittest.TestCase):
         self.assertEqual([c[0]["action"] for c in calls], ["datasets.get"])
 
 
+class StorageProgressTests(unittest.TestCase):
+    """Exercise optional recovery and closed storage metadata without instrumentation."""
+
+    def test_durable_callback_failure_recovers_by_get_without_another_review(self):
+        trace = receipt("traces")["id"]
+        payload = {"name": "recovery", "trace_ids": [trace]}
+        dataset = {**receipt("datasets", payload), "payload": payload}
+        reviewed = review_payload(trace)
+        stored, _, _ = stored_review(reviewed)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            backend([dataset, reviewed, dataset, stored, receipt("experiments")]) as (
+                client,
+                calls,
+            ),
+        ):
+            path = Path(directory) / "progress.json"
+
+            def notify(value):
+                if value["items"][0]["state"] == "completed":
+                    raise RuntimeError("synthetic callback failure")
+
+            with self.assertRaises(ProviderError) as raised:
+                client.run_experiment(
+                    "recovery",
+                    dataset["id"],
+                    idempotency_key="progress-public-one",
+                    progress_path=path,
+                    on_progress=notify,
+                )
+            self.assertEqual(
+                raised.exception.code, "experiment_progress_callback_failed"
+            )
+            self.assertIsNone(raised.exception.__context__)
+            state = json.loads(path.read_text())
+            self.assertEqual(state["items"][0]["review_id"], reviewed["id"])
+            self.assertNotIn("report", path.read_text())
+            result = client.run_experiment(
+                "recovery",
+                dataset["id"],
+                idempotency_key="progress-public-one",
+                progress_path=path,
+            )
+            self.assertEqual(result["reviews"][0]["id"], reviewed["id"])
+            self.assertEqual(
+                [c["data"]["action"] for c in calls],
+                [
+                    "datasets.get",
+                    "reviews.run",
+                    "datasets.get",
+                    "reviews.get",
+                    "experiments.create",
+                ],
+            )
+
+    def test_unknown_outcome_uses_original_key_and_refuses_attempt_rollover(self):
+        trace = receipt("traces")["id"]
+        body = {"name": "uncertain", "trace_ids": [trace]}
+        dataset = {**receipt("datasets", body), "payload": body}
+        keys = []
+
+        def transport(method, url, headers, encoded, timeout):
+            request = json.loads(encoded)
+            action = request["action"]
+            if action == "datasets.get":
+                result = dataset
+            elif action == "reviews.run":
+                keys.append(headers["Idempotency-Key"])
+                if len(keys) == 1:
+                    raise KeyboardInterrupt()
+                result = review_payload(trace)
+            else:
+                self.assertEqual(action, "experiments.create")
+                result = receipt("experiments")
+            return {"schema_version": "kuma.trajectory_workspace.v1", "result": result}
+
+        client = KumaClient(
+            api_key="dfx_synthetic-progress", transport=transport
+        ).trajectory()
+        with tempfile.TemporaryDirectory() as directory:
+            options = {
+                "idempotency_key": "public-recovery-01",
+                "progress_path": Path(directory) / "progress.json",
+            }
+            with self.assertRaises(KeyboardInterrupt):
+                client.run_experiment("uncertain", dataset["id"], **options)
+            with self.assertRaises(ProviderError):
+                client.run_experiment(
+                    "uncertain",
+                    dataset["id"],
+                    retry_failed={trace: "new-attempt-01"},
+                    **options,
+                )
+            client.run_experiment("uncertain", dataset["id"], **options)
+            self.assertEqual(len(keys), 2)
+            self.assertEqual(keys[0], keys[1])
+
+    def test_owner_storage_read_write_routes_and_closed_acknowledgment(self):
+        kinds = [
+            "requirements",
+            "traces",
+            "reviews",
+            "datasets",
+            "feedback",
+            "experiments",
+            "reports",
+        ]
+        usage = {
+            "schema_version": "kuma.workspace_usage.v1",
+            "documents": 0,
+            "bytes": 0,
+            "limits": {"documents": 1000, "bytes": 16777216},
+            "remaining": {"documents": 1000, "bytes": 16777216},
+            "by_kind": [{"kind": kind, "documents": 0, "bytes": 0} for kind in kinds],
+            "admission": "minimum_bound_not_reserved",
+        }
+        trace = receipt("traces")
+        data = {"kind": "traces", "id": trace["id"]}
+        preview = {
+            **data,
+            "schema_version": "kuma.artifact_delete_preview.v1",
+            "exists": False,
+            "content_sha256": None,
+            "reclaimable_bytes": 0,
+            "dependents": [{"kind": kind, "count": 0} for kind in kinds],
+            "effects": ["cached_operation_results_retained"],
+            "dependency_scan_complete": False,
+        }
+        ack = {**data, "deleted": False}
+        with backend([usage, preview, ack, {**ack, "future": True}]) as (client, calls):
+            self.assertEqual(client.request("workspace.usage", {}), usage)
+            self.assertEqual(client.request("artifacts.delete_preview", data), preview)
+            deletion = {**data, "expected_content_sha256": trace["content_sha256"]}
+            self.assertEqual(client.request("artifacts.delete", deletion), ack)
+            with self.assertRaises(ProviderError):
+                client.request("artifacts.delete", deletion)
+            with self.assertRaises(ValidationError):
+                client.request("workspace.usage", {"owner": "untrusted"})
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(
+                [call["path"].rsplit("/", 2)[1] for call in calls],
+                ["read", "read", "write", "write"],
+            )
+
+    def test_optional_identity_metadata_is_hash_bound_not_an_open_extension(self):
+        trace = receipt("traces")
+        reviewed = review_payload(trace["id"])
+        reviewed["summary"]["agent_identity"] = {
+            "schema_version": "kuma.review_agent_identity.v1",
+            "status": "available",
+            "source": "recorded_atif_root",
+            "source_pointer": "/agent",
+            "agent_declaration_sha256": "e" * 64,
+            "trace_content_sha256": trace["content_sha256"],
+            "review_content_sha256": reviewed["content_sha256"],
+        }
+        malformed = copy.deepcopy(reviewed)
+        malformed["summary"]["agent_identity"]["future"] = True
+        with backend([reviewed, malformed]) as (client, _):
+            self.assertEqual(
+                client.evaluate(trace["id"], idempotency_key="identity-public-01")[
+                    "id"
+                ],
+                reviewed["id"],
+            )
+            with self.assertRaises(ProviderError):
+                client.evaluate(trace["id"], idempotency_key="identity-public-02")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

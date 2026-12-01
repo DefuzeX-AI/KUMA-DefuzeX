@@ -7,9 +7,10 @@ import copy
 import gzip
 import hashlib
 import json
+import os
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .errors import AuthenticationError, KumaError, ProviderError, ValidationError
@@ -17,11 +18,14 @@ from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_capture import prepare_submission
 from .trajectory_privacy import REMOTE_WARNING, privacy_operation
 from .trajectory_requirements import validate_requirements
+from .trajectory_storage import check_storage_input
 from .trajectory_wire import export_digest, validate_export_scope, validate_response
 from .transport.backend import _validate_timeout
 
 READ_ACTIONS = frozenset(
     {
+        "workspace.usage",
+        "artifacts.delete_preview",
         "requirements.get",
         "requirements.list",
         "traces.get",
@@ -45,6 +49,7 @@ READ_ACTIONS = frozenset(
 )
 WRITE_ACTIONS = frozenset(
     {
+        "artifacts.delete",
         "requirements.save",
         "traces.import",
         "traces.delete",
@@ -58,11 +63,20 @@ WRITE_ACTIONS = frozenset(
 def _safe(
     value: Any, *, remote: bool = False, redact_sensitive: bool = True
 ) -> dict[str, Any]:
-    """Reject unsafe/malformed graphs without returning raw local or remote values.
+    """Validate a detached request/response graph while keeping failure diagnostics safe.
 
     Args:
+        value: Caller-owned JSON graph; must normalize to a bounded object.
+        remote: False validates/redacts local request content. True delegates to
+            the response validator, which rejects rather than rewrites content.
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; existing redaction cannot be undone.
+    Returns:
+        Detached dictionary, potentially containing original sensitive content when
+        explicitly permitted. Safe exceptions do not imply that returned data is redacted.
+    Raises:
+        ValidationError: Local graph is invalid or cannot satisfy the privacy boundary.
+        ProviderError: Remote graph fails the response boundary.
     """
     if remote:
         return _remote_safe(value, redact_sensitive=redact_sensitive)
@@ -81,8 +95,16 @@ def _remote_safe(value: Any, *, redact_sensitive: bool = True) -> dict[str, Any]
     """Admit an eight-MiB finite response with existing depth/privacy primitives, without rewriting it.
 
     Args:
+        value: Untrusted remote JSON object; copied and checked for finite values,
+            depth, eight-MiB encoded size and the selected privacy policy.
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; existing redaction cannot be undone.
+    Returns:
+        Detached validated response without rewriting values; explicit raw mode can
+        contain sensitive content and callers remain responsible for its handling.
+    Raises:
+        ProviderError: Invalid or disallowed content, with safe diagnostics that
+            never echo the remote graph or the underlying exception.
     """
     from .repository.privacy import scan_sensitive_json
     from .repository.tool_capabilities import _plain_json
@@ -136,6 +158,30 @@ def _review_input(value: dict[str, Any]) -> None:
             raise ValidationError("Invalid trajectory review budget")
 
 
+def _experiment_key(name, dataset_id, trace_id, key, limits, media, privacy):
+    """Derive the existing per-trace child key unchanged for both legacy and durable runs."""
+    seed = _safe(
+        {
+            "name": name,
+            "dataset_id": dataset_id,
+            "trace_id": trace_id,
+            "key": key,
+            "limits": None if limits is None else dict(limits),
+        },
+        redact_sensitive=privacy,
+    )
+    if not privacy:
+        seed["redact_sensitive"] = False
+    if media:
+        seed["accept_media_omission"] = True
+    return (
+        "experiment-"
+        + hashlib.sha256(
+            json.dumps(seed, sort_keys=True, ensure_ascii=True).encode()
+        ).hexdigest()
+    )
+
+
 class TrajectoryClient:
     """Manage the complete trajectory workflow using an existing KumaClient credential.
 
@@ -179,6 +225,9 @@ class TrajectoryClient:
             action: Exact supported workspace action; see docs/trajectory-platform.md.
             data: Action-specific finite JSON fields; no owner, provider URL or credentials.
                 traces.delete accepts only id, an owned trace coordinate; no source body.
+                workspace.usage accepts {}; artifacts.delete_preview requires kind/id;
+                artifacts.delete also requires expected_content_sha256 matching the ID.
+                See the guide for the seven kinds and closed response fields.
             idempotency_key: Required for reviews.run, 8..200 ASCII letters/digits/._:-.
                 Reuse unchanged to recover the same logical paid review; never reuse with new input.
             accept_media_omission: Strict bool, default False for legacy raw requests.
@@ -197,6 +246,8 @@ class TrajectoryClient:
             One authenticated public Backend POST, no retries. reviews.run may consume the existing
             Judge fee only after completion; imports, storage, labels and reads never invoke Judge.
             traces.delete removes only the selected trace, not dependent snapshots or active work.
+            artifacts.delete similarly removes only one workspace row; cached operation
+            responses and audit/billing copies remain. Usage/preview are not reservations.
             A timeout is an unknown server outcome; retry explicitly with the same key, not a new key.
         """
         if not isinstance(action, str) or action not in READ_ACTIONS | WRITE_ACTIONS | {
@@ -206,6 +257,7 @@ class TrajectoryClient:
         if type(accept_media_omission) is not bool:
             raise ValidationError("accept_media_omission must be a boolean")
         safe = _safe(data, redact_sensitive=redact_sensitive)
+        check_storage_input(action, safe)
         if action == "traces.delete" and (
             set(safe) != {"id"}
             or not isinstance(safe.get("id"), str)
@@ -535,6 +587,9 @@ class TrajectoryClient:
         limits: Mapping[str, Any] | None = None,
         accept_media_omission: bool = True,
         redact_sensitive: bool = True,
+        progress_path: str | os.PathLike | None = None,
+        on_progress: Callable[[dict], None] | None = None,
+        retry_failed: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Review each frozen dataset trace sequentially and preserve failed/missing cases.
 
@@ -550,6 +605,15 @@ class TrajectoryClient:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
+            progress_path: Optional local JSON checkpoint path, default None (no files and
+                legacy behavior). Its parent must exist. Records only bound IDs, keys,
+                hashes and safe states, never review bodies; reusing it resumes saved work.
+            on_progress: Optional synchronous callback receiving a detached metadata snapshot
+                after each atomic write, outside locks. Requires progress_path. Callback
+                failure stops new requests while retaining the last saved revision.
+            retry_failed: Optional mapping from selected failed/stopped trace IDs to explicit
+                8..128-character ASCII attempt tokens. Requires progress_path. Same token
+                resumes its attempt; a different token cannot resubmit completed successes.
         Returns:
             Always a dict with exactly experiment, reviews and errors on normal return.
             experiment is a saved experiment receipt (dict), or None only when no review
@@ -567,6 +631,8 @@ class TrajectoryClient:
                 wrapper. Only KumaError from individual evaluate() calls is accumulated.
             BaseException: Cancellation/KeyboardInterrupt propagates immediately; completed
                 remote work is not rolled back. Unexpected non-KumaError also propagates.
+            ProviderError: Invalid/conflicting/unavailable checkpoint or callback failure;
+                safe progress errors never expose local paths or exception text.
         Preconditions:
             Use an owned frozen dataset and a credential authorized for its traces.
             Batches above 50 require a server supporting the 100-trace limit;
@@ -583,6 +649,9 @@ class TrajectoryClient:
             one experiment write. No experiment is saved when every evaluation raises.
             Each newly completed review can charge its configured Judge fee; storage is separate.
             Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.
+            An opted-in checkpoint atomically persists keys before review POSTs. Recovery
+            reads saved reviews with original privacy/media settings. File locks cover only
+            local transactions; no lock is retained across network calls or callbacks.
         """
         if type(accept_media_omission) is not bool:
             raise ValidationError("accept_media_omission must be a boolean")
@@ -594,6 +663,29 @@ class TrajectoryClient:
             is None
         ):
             raise ValidationError("A valid experiment idempotency key is required")
+        if progress_path is not None:
+            from ._experiment_progress import run_progress
+
+            return run_progress(
+                self,
+                name=name,
+                dataset_id=dataset_id,
+                run_key=idempotency_key,
+                limits=limits,
+                media=accept_media_omission,
+                privacy=redact_sensitive,
+                path=progress_path,
+                callback=on_progress,
+                retries=retry_failed,
+                safe=_safe,
+                child_key=_experiment_key,
+                validate_review=_review_input,
+            )
+        if on_progress is not None or retry_failed is not None:
+            raise ValidationError(
+                "Progress options require progress_path",
+                code="experiment_progress_invalid",
+            )
         dataset = self.request(
             "datasets.get", {"id": dataset_id}, redact_sensitive=redact_sensitive
         )
@@ -609,28 +701,20 @@ class TrajectoryClient:
             )
         reviews, errors = [], []
         for trace_id in trace_ids:
-            seed = _safe(
-                {
-                    "name": name,
-                    "dataset_id": dataset_id,
-                    "trace_id": trace_id,
-                    "key": idempotency_key,
-                    "limits": None if limits is None else dict(limits),
-                },
-                redact_sensitive=redact_sensitive,
+            child = _experiment_key(
+                name,
+                dataset_id,
+                trace_id,
+                idempotency_key,
+                limits,
+                accept_media_omission,
+                redact_sensitive,
             )
-            if not redact_sensitive:
-                seed["redact_sensitive"] = False
-            if accept_media_omission:
-                seed["accept_media_omission"] = True
-            child = hashlib.sha256(
-                json.dumps(seed, sort_keys=True, ensure_ascii=True).encode()
-            ).hexdigest()
             try:
                 reviews.append(
                     self.evaluate(
                         trace_id,
-                        idempotency_key="experiment-" + child,
+                        idempotency_key=child,
                         limits=limits,
                         accept_media_omission=accept_media_omission,
                         redact_sensitive=redact_sensitive,
