@@ -6,7 +6,21 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
-## 0.7.3 candidate
+## 0.7.4 candidate
+
+This optional patch adds opt-in local experiment progress and explicit recovery
+without changing existing no-checkpoint calls or automatic child keys. Completed
+review IDs survive cancellation and final archive failures; unknown outcomes use
+the original key and new attempts require explicit selection. A checkpoint is
+metadata-only local state, not a server job or a refund guarantee.
+
+Owner storage usage, deletion preview and selective artifact deletion are exposed
+through the existing workspace request API. Usage is not a reservation; deletion
+reclaims only the selected document, not cached operation results or audit copies.
+Optional hash-only review identity metadata is validated as a retained declaration,
+not authenticated execution. No report creation API or automatic update is added.
+
+## 0.7.3
 
 This optional patch raises the single-dataset `run_experiment` limit from 50
 to 100 traces on compatible servers. Reviews remain serial, with stable per-trace

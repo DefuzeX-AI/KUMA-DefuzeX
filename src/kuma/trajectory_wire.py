@@ -11,7 +11,10 @@ from ._json_values import detach_json
 from .errors import ProviderError
 from .repository.case_artifact_io import _unique_object
 from .repository.privacy import scan_sensitive_json
+from .trajectory_identity import validate_review_identity
 from .trajectory_media import validate_media_assessment, validate_media_coverage
+from .trajectory_storage import ACTIONS as STORAGE_ACTIONS
+from .trajectory_storage import validate_storage_result
 
 
 def _require(condition: bool) -> None:
@@ -35,6 +38,7 @@ def _receipt(value: dict, kind: str) -> None:
         and value["content_sha256"] == identity.rsplit(".", 1)[1]
         and isinstance(value["summary"], dict)
     )
+    validate_review_identity(value)
 
 
 def export_digest(identity: Any, kind: str) -> str:
@@ -466,13 +470,16 @@ def validate_response(
         )
         result = value["result"]
         _require(type(accept_media_omission) is bool and type(redact_sensitive) is bool)
-        _result(
-            result,
-            action,
-            data,
-            accept_media_omission=accept_media_omission,
-            redact_sensitive=redact_sensitive,
-        )
+        if action in STORAGE_ACTIONS:
+            validate_storage_result(action, data, result)
+        else:
+            _result(
+                result,
+                action,
+                data,
+                accept_media_omission=accept_media_omission,
+                redact_sensitive=redact_sensitive,
+            )
     except (ValueError, TypeError, KeyError, AttributeError):
         failed = True
     if failed:

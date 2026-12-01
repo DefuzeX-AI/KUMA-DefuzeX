@@ -910,7 +910,7 @@ Execute one allowlisted workspace command using normal KUMA authentication.
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `action` | str | Required | Exact supported workspace action; see docs/trajectory-platform.md. |
-| `data` | Mapping[str, Any] | Required | Action-specific finite JSON fields; no owner, provider URL or credentials. |
+| `data` | Mapping[str, Any] | Required | Action-specific finite JSON fields; no owner, provider URL or credentials. Storage usage takes {}; artifact preview takes kind/id; deletion additionally binds expected_content_sha256. See the [storage guide](trajectory-platform.md#owner-storage-and-selective-deletion) for exact fields and retained-copy limits. |
 | `idempotency_key` | str \| None | `None` | Required for reviews.run, 8..200 ASCII letters/digits/._:-. Reuse unchanged to recover the same logical paid review; never reuse with new input. |
 | `accept_media_omission` | bool | `False` | Legacy low-level default. True explicitly permits scoped text-and-structure review and scoped artifact reads. Strict boolean; changing mode with a submitted manual key conflicts. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
@@ -1045,7 +1045,19 @@ Review each frozen dataset trace sequentially and preserve failed/missing cases.
 | `accept_media_omission` | bool | `True` | Permit scoped reviews. False retains legacy child-key derivation. True adds the mode to generated child keys; switching mode creates new logical child reviews and may incur another fee. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
+Optional recovery parameters:
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `progress_path` | str \| os.PathLike \| None | `None` | Existing-parent local JSON destination for atomic, metadata-only recovery. None preserves legacy behavior and writes no checkpoint. Reuse the same path and original operation parameters to resume. |
+| `on_progress` | Callable[[dict], None] \| None | `None` | Synchronous detached snapshot callback after each durable write and outside locks; requires progress_path. Failure stops further work but retains the written revision. |
+| `retry_failed` | Mapping[str, str] \| None | `None` | Selected failed/stopped trace IDs mapped to explicit 8..128-character ASCII attempt tokens; requires progress_path. Allowed token characters are letters, digits, period, underscore, colon and hyphen, starting with a letter or digit. Same token resumes the same attempt; a new token cannot resubmit a completed success or an uncertain prepared request. |
+
 <!-- api-parameters:TrajectoryClient.run_experiment:end -->
+
+See [durable experiment recovery](trajectory-platform.md#durable-experiment-recovery)
+for binding, cancellation, callback and local-storage limitations. Progress errors
+use closed safe categories and never include checkpoint contents or OS paths.
 
 **Returns:** Always a dict with exactly experiment, reviews and errors on normal return. experiment is a saved experiment receipt (dict), or None only when no review artifact was returned. reviews is an ordered list of validated completed/stopped review dicts. errors is an ordered list of {trace_id: str, code: str} for individual evaluate() KumaError failures; it contains no exception messages. If all evaluations raise KumaError, reviews is empty and experiment is None; the outer result is never None. A stopped artifact is retained in reviews, not errors, and does not establish successful Agent behavior or complete review.
 
