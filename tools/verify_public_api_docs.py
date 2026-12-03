@@ -39,6 +39,12 @@ class PublicApi:
 
 CAPTURE_TRAJECTORY_APIS = (
     PublicApi(
+        "OpenAI.capture",
+        "src/kuma/openai.py",
+        "_CaptureClient.capture",
+        check_signature_values=True,
+    ),
+    PublicApi(
         "capture_to_atif",
         "src/kuma/capture_atif.py",
         "capture_to_atif",
@@ -671,6 +677,7 @@ def _validate_capture_trajectory_inventory() -> list[str]:
     """Keep public definitions in these new surfaces from silently escaping the guard."""
     registered = {(api.source, api.qualified_name) for api in CAPTURE_TRAJECTORY_APIS}
     expected = {
+        ("src/kuma/openai.py", "_CaptureClient.capture"),
         ("src/kuma/observation.py", "ObservationSession.bind"),
         ("src/kuma/client.py", "KumaClient.trajectory"),
         ("src/kuma/capture_store.py", "list_captures"),

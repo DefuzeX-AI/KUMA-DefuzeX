@@ -1375,3 +1375,41 @@ Other HTTP details remain discarded; unknown async detail shapes remain rejected
 Remote free-form messages, private paths and raw model responses are never shown.
 Details do not change retryability, pending identity, billing or automatic retry
 policy. See the [unreleased error change notes](public-error-diagnostics.md).
+## Optional OpenAI clients
+
+`from kuma.openai import OpenAI, AsyncOpenAI` adds only `client.capture(...)`.
+Constructors, provider URLs/keys/models, request options, responses, exceptions,
+retries and streaming close methods are inherited from the installed OpenAI SDK.
+Install `kuma-defuzex[capture-openai]`; base `import kuma` needs no OpenAI dependency.
+No module-global `openai` facade or Azure/realtime/entire-upstream compatibility is promised.
+
+### OpenAI.capture / AsyncOpenAI.capture
+
+<!-- api-parameters:OpenAI.capture:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `task` | str | Required | Original nonblank task, 1..12000 characters; never sent to the provider by this helper. |
+| `tracer_provider` | Any | `None` | Preserve this compatible OTel provider; otherwise reuse compatible global/KUMA wiring. |
+| `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path; not scanned. |
+| `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint parent or default ~/.kuma-captures; managed capture is saved on exit. |
+| `tools` | list[dict] \| None | `None` | Complete declared policies, unknown by default; [] means no tools, not an execution trace. |
+| `requirements` | dict \| None | `None` | Advanced v1 rules matching task; excludes tools. |
+| `limits` | TraceEvidenceLimits \| None | `None` | Existing bounded observation defaults; omissions remain explicit. |
+| `redact_sensitive` | bool | `True` | Strict opt-out False warns before plaintext retention; cannot restore previously redacted content. |
+<!-- api-parameters:OpenAI.capture:end -->
+
+Returns the existing one-shot CaptureSession (`with` or `async with`), not a new
+client or background job. Invalid options raise ValidationError/ConfigurationError;
+entry also checks optional integration/storage. Original Agent exceptions and
+cancellation take priority over persistence failures. Export only after exit.
+
+Import/constructor/no-scope calls do not create KUMA capture files or upload.
+Entry explicitly enables/reuses the existing process-wide OpenInference hook;
+recording is context-local, **not filtered to this client**. Native and wrapped
+clients in the same scope are recorded once per observed invocation. Existing
+external hooks/exporters and the global provider are not replaced or uninstalled;
+their own export/privacy policies remain their owner's responsibility. Use an
+existing capture instead of nesting a second scope for the same task.
+
+See [OpenAI capture](openai-capture.md) for streaming and async examples, privacy,
+tool-execution limits and explicit Agent identity when deriving ATIF.
