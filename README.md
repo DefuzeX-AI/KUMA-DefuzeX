@@ -124,7 +124,8 @@ reparse points, reporting incomplete capture. An explicitly configured external
 
 ## Next steps
 
-- [Use OpenAI convenience clients](docs/openai-capture.md) with explicit local task capture; no automatic upload or Judge.
+- [Use OpenAI convenience clients](docs/openai-capture.md) with explicit task capture; no automatic Judge.
+- [Browser login and capture upload](docs/browser-login.md): optional native-vault authorization, consent-bound redacted upload and explicit recovery.
 - [Run an official evaluation](docs/sdk-guide.md) with the full Case and Judge workflow.
 - [Observe an Agent locally](docs/observation.md) without a Case, Judge, or
   automatic upload.

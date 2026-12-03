@@ -14,8 +14,11 @@ with OpenAI() as client:  # Original OPENAI_API_KEY/base_url/model behavior.
     atif = capture_to_atif(document, agent_name="Summarizer", agent_version="1")
 ```
 
-The provider call is yours and may incur its normal cost. KUMA itself neither
-uploads nor runs Judge here. The capture is saved locally on exit; inspect
+The provider call is yours and may incur its normal cost. KUMA never runs Judge
+automatically. Capture saves locally first; an explicitly approved browser profile
+can then enable redacted upload for this and ordinary capture. Without that consent
+it remains local-only; pass auto_upload=False to disable this scope. See
+[browser login](browser-login.md). Inspect upload_status/error separately from
 `session.persistence_status`, `persistence_error`, and exported observation
 `capture_status`/`reasons`. ATIF conversion is separate, local and requires your
 explicit Agent declaration; it does not certify identity or execution success.
@@ -89,8 +92,8 @@ apply; bounded capture is not a guarantee that every visible activity survives.
 `client.capture(task, redact_sensitive=False)` emits RawContentWarning before raw
 retention/local plaintext persistence. Later `session.export(redact_sensitive=False)`
 and `capture_to_atif(..., redact_sensitive=False)` also require explicit opt-out.
-Previously redacted data cannot be recovered. No implicit remote opt-out, upload,
-Judge or account credential is added. Agent failures win over save failures; inspect
+Previously redacted data cannot be recovered. Raw captures never auto-upload.
+No implicit remote raw opt-out or Judge is added. Agent failures win over save failures; inspect
 the persistence fields and recover `session.export()` when available. Raw/media
 read and upload restrictions remain the existing separate APIs' responsibility.
 

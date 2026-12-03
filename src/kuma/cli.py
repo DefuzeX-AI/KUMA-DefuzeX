@@ -14,6 +14,7 @@ from .client import DEFAULT_BASE_URL, KumaClient
 from .config import _validate_strategy_scan
 from .exceptions import KumaError
 from .local_quickstart import run_local_quickstart
+from .login_cli import add_login_parser
 from .repository.tool_capability_io import (
     load_agent_capabilities,
     save_agent_capabilities,
@@ -229,8 +230,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the public CLI parser without performing I/O."""
     parser = argparse.ArgumentParser(prog="kuma")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    _add_update_parser(subparsers)
-    add_capture_parser(subparsers)
+    for register in (_add_update_parser, add_capture_parser, add_login_parser):
+        register(subparsers)
     whoami = subparsers.add_parser(
         "whoami", help="validate KUMA_API_KEY and show entitlements"
     )

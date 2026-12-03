@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -11,8 +14,10 @@ import sys
 import tempfile
 import threading
 import unittest
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -568,6 +573,229 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             ):
                 judge_capture(recorded.capture_id, repo_path=repo, storage_path=store)
             factory.assert_not_called()
+
+
+class BrowserUploadTests(unittest.TestCase):
+    """Installed login and upload use real local JSON HTTP, never a real account/vault."""
+
+    def setUp(self):
+        self.auth = importlib.import_module("kuma.login")
+        self.storage = importlib.import_module("kuma._login_store")
+        self.wire = importlib.import_module("kuma._login_wire")
+        self.upload = importlib.import_module("kuma._capture_upload")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.repo, self.saved = self.root / "repo", self.root / "saved"
+        self.repo.mkdir()
+        self.saved.mkdir()
+        self.key = "dfx_offline-browser-key"
+        self.grant = "bccf05df-b772-4719-9a2e-4f7b6b09b258"
+        self.secrets, self.calls, self.receipts = {}, [], []
+        self.challenge = None
+        self.started, self.release = threading.Event(), threading.Event()
+        self.block = False
+        owner = self
+
+        class Vault:
+            def get_password(self, service, name):
+                return owner.secrets.get((service, name))
+
+            def set_password(self, service, name, value):
+                owner.secrets[service, name] = value
+
+            def delete_password(self, service, name):
+                owner.secrets.pop((service, name), None)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                owner.calls.append(
+                    (self.path, body, self.headers.get("Idempotency-Key"))
+                )
+                status, response = owner.respond(self.path, body)
+                encoded = json.dumps(response).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}"
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {"KUMA_CONFIG_HOME": str(self.root / "config"), "KUMA_API_KEY": ""},
+            )
+        )
+        self.enterContext(patch.object(self.storage, "vault", return_value=Vault()))
+        for module in (self.storage, self.wire, self.upload):
+            self.enterContext(patch.object(module, "API_BASE", self.base))
+
+    def respond(self, path, body):
+        """Provide frozen synthetic grant/import results through an actual HTTP server."""
+        if path.endswith("/start/"):
+            self.challenge = body["code_challenge"]
+            return 201, dict(
+                grant_id=self.grant,
+                user_code="ABCDEFGHJK",
+                verification_uri=self.wire.VERIFY_URL,
+                expires_in=600,
+                interval=5,
+            )
+        if path.endswith(("/exchange/", "/ack/")):
+            digest = (
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(body["code_verifier"].encode()).digest()
+                )
+                .decode()
+                .rstrip("=")
+            )
+            self.assertEqual(digest, self.challenge)
+        if path.endswith("/exchange/"):
+            now = datetime.now(timezone.utc)
+            return 200, dict(
+                status="issued",
+                grant_id=self.grant,
+                api_key=self.key,
+                key_id="offline-key",
+                account_id="123",
+                api_base_url=self.base,
+                scopes=self.wire.SCOPES,
+                auto_upload=True,
+                expires_at=(now + timedelta(days=15)).isoformat(),
+                delivery_expires_at=(now + timedelta(seconds=120)).isoformat(),
+            )
+        if path.endswith("/ack/"):
+            self.assertEqual(
+                self.storage.LoginStore(pending=True).load()["state"], "delivered"
+            )
+            return 200, {"status": "acknowledged"}
+        if path.endswith("/logout/"):
+            return 200, {"status": "revoked"}
+        self.assertEqual(body["action"], "traces.import")
+        self.assertTrue(list(self.saved.rglob("*.upload.json")))
+        self.started.set()
+        if self.block:
+            self.assertTrue(self.release.wait(5))
+        digest = hashlib.sha256(
+            json.dumps(
+                body["data"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode()
+        ).hexdigest()
+        result = dict(
+            id="a" * 64 + ".traces." + digest,
+            kind="traces",
+            content_sha256=digest,
+            summary={},
+        )
+        self.receipts.append(result)
+        return 200, {"schema_version": "kuma.trajectory_workspace.v1", "result": result}
+
+    def test_login_local_reuse_and_logout_over_real_http(self):
+        result = self.auth.login(open_browser=False)
+        self.assertEqual(result["account_id"], "123")
+        self.assertEqual(self.auth.login(open_browser=False), result)
+        self.assertEqual(len(self.calls), 3)
+        for file in self.root.rglob("*.json"):
+            self.assertNotIn(self.key, file.read_text(encoding="utf-8"))
+        self.assertTrue(self.auth.logout()["server_revoked"])
+        self.assertFalse(self.secrets)
+
+    @unittest.skipUnless(
+        os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
+        "Optional OTel capture matrix",
+    )
+    def test_capture_upload_recovery_cli_and_async_cancellation(self):
+        from argparse import Namespace
+
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from kuma import upload_capture
+        from kuma.capture_cli import cmd_capture_upload
+
+        self.auth.login(open_browser=False)
+        provider = TracerProvider()
+        self.addCleanup(provider.shutdown)
+        tracer = provider.get_tracer("offline.capture")
+
+        def session(**kwargs):
+            return capture(
+                "Synthetic task",
+                tracer_provider=provider,
+                repo_path=self.repo,
+                storage_path=self.saved,
+                **kwargs,
+            )
+
+        def emit():
+            with tracer.start_as_current_span("model") as span:
+                span.set_attribute("gen_ai.operation.name", "chat")
+                span.set_attribute("input.value", "Synthetic input")
+                span.set_attribute("output.value", "Synthetic output")
+
+        for value in (1, "yes"):
+            with self.assertRaises(ValidationError):
+                session(auto_upload=value)
+        with session() as captured:
+            emit()
+        self.assertEqual(captured.upload_status, "uploaded")
+        recovered = upload_capture(
+            captured.capture_id, repo_path=self.repo, storage_path=self.saved
+        )
+        self.assertEqual(recovered["uploaded_trace_id"], captured.uploaded_trace_id)
+        args = Namespace(
+            capture_id=captured.capture_id, repo_path=self.repo, storage_path=self.saved
+        )
+        self.assertEqual(cmd_capture_upload(args), 0)
+        self.auth.set_auto_upload(False)
+        self.assertEqual(cmd_capture_upload(args), 2)
+        self.auth.set_auto_upload(True)
+        imports = [call for call in self.calls if call[2]]
+        self.assertEqual(len(imports), 3)
+        self.assertTrue(all(call[1:] == imports[0][1:] for call in imports))
+        self.check_late_cancellation(session, emit)
+
+    def check_late_cancellation(self, session, emit):
+        """Keep original Agent failures while in-flight upload cancellation stays unknown."""
+        self.block = True
+        original = ValueError("Original Agent exception")
+
+        async def exercise(error):
+            self.started.clear()
+            self.release.clear()
+            recorded = session()
+
+            async def task():
+                async with recorded:
+                    emit()
+                    if error:
+                        raise original
+
+            pending = asyncio.create_task(task())
+            while not self.started.is_set():
+                await asyncio.sleep(0.001)
+            pending.cancel()
+            try:
+                with self.assertRaises(ValueError if error else asyncio.CancelledError):
+                    await pending
+                await recorded.__aexit__(None, None, None)
+            finally:
+                self.release.set()
+            self.assertEqual(recorded.upload_status, "unknown")
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asyncio.run(exercise(False))
+            asyncio.run(exercise(True))
 
 
 if __name__ == "__main__":

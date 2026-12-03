@@ -37,6 +37,7 @@ class _CaptureClient:
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool = True,
+        auto_upload: bool | None = None,
     ) -> CaptureSession:
         """Create one explicit Agent task scope using existing OpenAI capture wiring.
 
@@ -54,6 +55,8 @@ class _CaptureClient:
             limits: TraceEvidenceLimits or None for existing bounded observation defaults.
             redact_sensitive: Strict bool, default True. False warns before local raw
                 retention; cannot recover content redacted in an earlier capture.
+            auto_upload: Strict bool or None, default None follows acknowledged browser consent.
+                False disables; True does not grant consent. Raw captures never auto-upload.
         Returns:
             Existing one-shot CaptureSession for with or async with. After exit, use
             export() and capture_to_atif() with explicit Agent name/version declarations.
@@ -69,8 +72,9 @@ class _CaptureClient:
             A saved capture is not proof that every activity was instrumented or retained.
         Side Effects:
             Creation allocates local state and may emit RawContentWarning. Entry explicitly
-            installs/reuses the existing process hook; exit saves locally. No KUMA HTTP,
-            upload, Judge, provider request or client/stream close is performed here.
+            installs/reuses the existing process hook; exit saves locally before optional
+            consented redacted upload through the ordinary capture lifecycle. No automatic
+            Judge, provider request or client/stream close is performed here.
         Security/Privacy:
             A scope observes instrumented calls in its execution context, including ordinary
             OpenAI clients. It is not a per-client filter. Do not nest another capture for
@@ -89,6 +93,7 @@ class _CaptureClient:
             requirements=requirements,
             limits=limits,
             redact_sensitive=redact_sensitive,
+            auto_upload=auto_upload,
         )
 
 

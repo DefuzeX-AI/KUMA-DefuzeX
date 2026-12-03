@@ -99,7 +99,7 @@ class KumaClient:
         """
         self.base_url = _validate_base_url(base_url)
         self.timeout = _validate_timeout(timeout)
-        resolved_key = resolve_api_key(api_key, required=False)
+        resolved_key = resolve_api_key(api_key, required=False, base_url=self.base_url)
         self._authenticated = resolved_key is not None
         self._backend = (
             None
