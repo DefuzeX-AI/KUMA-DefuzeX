@@ -42,7 +42,7 @@ def main():
             http_client=httpx.Client(transport=httpx.MockTransport(reply)),
         ) as client:
             with client.capture(
-                "Say hello", repo_path=repo, storage_path=saved
+                "Say hello", repo_path=repo, storage_path=saved, auto_upload=False
             ) as session:
                 client.chat.completions.create(
                     model="fixture", messages=[{"role": "user", "content": "Hello"}]
