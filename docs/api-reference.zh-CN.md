@@ -16,11 +16,12 @@ KUMA uses keyword-only arguments for its main APIs so call sites remain readable
 
 ## Normal execution capture (0.5.0)
 
-`capture(task, ...)` binds the original task before normal Agent execution and automatically
-persists redacted local evidence. `list_captures`, `export_capture` and `judge_capture` use
-durable IDs, including installed `kuma captures` commands. No ATIF conversion or separate
-rules file is required for basic use. See [capture lifecycle](capture-lifecycle.md) for every
-parameter, integration/storage/exception contract, report recovery and CLI option.
+`capture(task, ...)` binds the original task before normal Agent execution and persists one
+complete trajectory (local first; optional upload by default). `list_captures`,
+`export_capture` and `judge_capture` use durable IDs, including installed `kuma captures`
+commands. No ATIF conversion or separate rules file is required for basic use. See
+[capture lifecycle](capture-lifecycle.md) for every parameter, persist mode,
+integration/storage/exception contract, report recovery and CLI option.
 
 ## Existing execution review (0.4.0)
 
@@ -583,7 +584,7 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 
 ### capture
 
-Record normal Agent execution and save locally; never implicitly upload or Judge.
+Record normal Agent execution, persist one trajectory, and never Judge.
 
 <!-- api-parameters:capture:start -->
 
@@ -598,14 +599,16 @@ Record normal Agent execution and save locally; never implicitly upload or Judge
 | `requirements` | dict \| None | `None` | Optional complete advanced v1 profile with objective equal to the original task; mutually exclusive with tools. No JSON file required. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing observation limits. Omissions and zero capture remain visible; no hidden whole-field truncation. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `persist` | str \| None | `None` | `local`, `upload`, or `upload_or_local`. `None` uses `KUMA_CAPTURE_PERSIST` then defaults to `upload_or_local`. |
+| `client` | KumaClient \| None | `None` | Optional KumaClient for upload modes; `None` resolves ordinary credentials. |
 
 <!-- api-parameters:capture:end -->
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
 
-**Raises:** ValidationError: Invalid task/rules. ConfigurationError: Unsupported or unavailable explicit integration, unsafe storage or normal-exit save failure.
+**Raises:** ValidationError: Invalid task/rules. ConfigurationError: Unsupported or unavailable explicit integration, unsafe storage, or invalid persist mode. Persistence failure never raises; inspect persistence_status instead.
 
-**Side Effects:** Explicit optional process instrumentation and local redacted persistence on exit. No key, model request, network, Case, Judge or credit consumption. User exporters retain their independent behavior. Agent exceptions/cancellation propagate; inspect persistence_status/error if saving also fails.
+**Side Effects:** Explicit optional process instrumentation. On exit, saves one complete local capture, then may upload that same unit when persist is upload or upload_or_local. Never Judges or consumes Judge credits. Agent exceptions/cancellation propagate unchanged.
 
 ### export_capture
 
@@ -677,13 +680,13 @@ Read at most limit summaries, newest local file first; never emit task/body cont
 
 ### CaptureSession
 
-Construct a one-shot local capture; prefer the capture() factory.
+Construct a one-shot capture; prefer the capture() factory.
 
 <!-- api-parameters:CaptureSession:start -->
 
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
-| `task` | str | Required | Original nonblank task, 1..12000 characters; recognized secrets are redacted. |
+| `task` | str | Required | Original nonblank task, 1..12000 characters; recognized secrets are redacted by default. |
 | `framework` | str | `'existing'` | existing, openai, langchain or langgraph; default existing preserves wiring. |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
@@ -692,14 +695,16 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `requirements` | dict \| None | `None` | Advanced v1 rules matching the task; mutually exclusive with tools. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for observation defaults; at least 2048 bytes. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `persist` | str \| None | `None` | `local`, `upload`, or `upload_or_local`. `None` uses `KUMA_CAPTURE_PERSIST` then defaults to `upload_or_local`. |
+| `client` | KumaClient \| None | `None` | Optional KumaClient for upload modes; `None` resolves ordinary credentials. |
 
 <!-- api-parameters:CaptureSession:end -->
 
 **Returns:** Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
 
-**Raises:** ValidationError: Invalid task or declared rules, without running the Agent. ConfigurationError: Unsupported framework or invalid limits.
+**Raises:** ValidationError: Invalid task or declared rules, without running the Agent. ConfigurationError: Unsupported framework, invalid limits, or invalid persist mode.
 
-**Side Effects:** Allocates local state only. Context entry acquires storage/instrumentation; exit finalizes and saves. No credentials, network, upload or Judge request.
+**Side Effects:** Allocates local state only. Context entry acquires storage/instrumentation; exit finalizes, saves locally, and may upload. Never Judges.
 
 ### CaptureSession.capture_id
 
@@ -761,7 +766,7 @@ No caller parameters.
 
 ### CaptureSession.__exit__
 
-Finalize observation and persist redacted facts without hiding an Agent failure.
+Finalize one trajectory and persist without interrupting Agent outcomes.
 
 <!-- api-parameters:CaptureSession.__exit__:start -->
 
@@ -775,9 +780,9 @@ Finalize observation and persist redacted facts without hiding an Agent failure.
 
 **Returns:** False in every normal return, so an original Agent exception is not suppressed.
 
-**Raises:** ConfigurationError: Finalization/save failed on normal exit; inspect persistence_status/error and export() for recoverable finalized data.
+**Raises:** Never for persistence failure. Inspect persistence_status, persistence_error, and remote_trace_id. Agent exceptions still propagate from the with-block.
 
-**Side Effects:** Closes the observation and attempts one local save; marks persistence saved or failed. If an Agent exception/cancellation already exists, preserves it instead of raising the save error. Repeated exit is a no-op; no upload occurs.
+**Side Effects:** Closes the observation, attempts one local save of the complete capture, then may upload that same unit when persist is upload or upload_or_local. Does not Judge. Repeated exit is a no-op.
 
 ### CaptureSession.__aexit__
 
@@ -795,9 +800,9 @@ Finalize on async exit while retaining the original cancellation identity.
 
 **Returns:** False, preserving exception propagation as in __exit__.
 
-**Raises:** ConfigurationError: Local save/finalization failure on otherwise normal exit.
+**Raises:** Never for persistence failure; status fields record local/upload outcomes.
 
-**Side Effects:** Synchronously finalizes and saves on the calling thread, without scheduling background work. On cancellation, save failure is exposed through persistence status/error rather than replacing that cancellation. No upload or Judge call.
+**Side Effects:** Synchronously finalizes, saves, and may upload on the calling thread, without scheduling background work. Agent cancellation identity is preserved.
 
 ### Judge model-budget notice
 

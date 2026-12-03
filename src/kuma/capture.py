@@ -23,7 +23,12 @@ from .capture_store import (
     save_review,
 )
 from .client import KumaClient
-from .errors import ConfigurationError, ProviderError, ValidationError
+from .errors import (
+    AuthenticationError,
+    ConfigurationError,
+    ProviderError,
+    ValidationError,
+)
 from .evidence.trace import TraceEvidenceLimits
 from .observation import _P, _R, observe
 from .trajectory_capture import prepare_observation
@@ -34,6 +39,60 @@ from .trajectory_privacy import (
     warned_substep,
 )
 from .trajectory_requirements import requirements_template, validate_requirements
+
+_PERSIST_MODES = frozenset({"local", "upload", "upload_or_local"})
+_DEFAULT_PERSIST = "upload_or_local"
+
+
+def _resolve_capture_persist(
+    persist: str | None = None,
+    *,
+    environ: dict[str, str] | None = None,
+) -> str:
+    """Resolve capture persistence mode from an explicit value or KUMA_CAPTURE_PERSIST."""
+    env = os.environ if environ is None else environ
+    if persist is None:
+        raw = env.get("KUMA_CAPTURE_PERSIST", _DEFAULT_PERSIST)
+    else:
+        raw = persist
+    if not isinstance(raw, str) or raw not in _PERSIST_MODES:
+        raise ConfigurationError(
+            "Capture persist must be local, upload, or upload_or_local"
+        )
+    return raw
+
+
+def _upload_capture_document(
+    document: dict[str, Any],
+    *,
+    redact_sensitive: bool,
+    client: KumaClient | None = None,
+) -> tuple[str | None, str | None]:
+    """Upload one complete capture trajectory without evaluating it.
+
+    Returns:
+        ``(remote_trace_id, None)`` on success, or ``(None, safe_error_code)``.
+        Never raises: missing credentials, empty spans, prepare failures and
+        transport errors become stable status codes for the session.
+    """
+    if not document["observation"].get("spans"):
+        return None, "upload_skipped_empty"
+    try:
+        submission = prepare_observation(
+            document["observation"],
+            document["requirements"],
+            redact_sensitive=redact_sensitive,
+        )
+        workspace = (KumaClient() if client is None else client).trajectory()
+        receipt = workspace.upload(submission, redact_sensitive=redact_sensitive)
+        identity = receipt.get("id") if isinstance(receipt, dict) else None
+        if not isinstance(identity, str) or not identity:
+            return None, "capture_upload_failed"
+        return identity, None
+    except AuthenticationError:
+        return None, "capture_upload_unavailable"
+    except Exception:
+        return None, "capture_upload_failed"
 
 
 def _profile(
@@ -83,12 +142,12 @@ def _profile(
 
 
 class CaptureSession:
-    """One-shot sync/async execution window with policy-bound local persistence.
+    """One-shot sync/async execution window with policy-bound persistence.
 
-    Construct with capture(). It never runs an Agent, uploads or evaluates. Optional
-    process hooks are explicit; original observe() remains non-persistent. On exit,
-    save failure is raised only when it cannot mask an Agent exception/cancellation.
-    persistence_status/error expose such failures without raw OS or Agent messages.
+    Construct with capture(). It never runs an Agent or Judge. On exit it finalizes
+    one complete trajectory, saves locally first, optionally uploads that same unit,
+    and never raises for persistence failure: inspect persistence_status instead.
+    Agent exceptions and cancellation still propagate unchanged.
     """
 
     @privacy_operation(
@@ -106,8 +165,10 @@ class CaptureSession:
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool = True,
+        persist: str | None = None,
+        client: KumaClient | None = None,
     ) -> None:
-        """Construct a one-shot local capture; prefer the capture() factory.
+        """Construct a one-shot capture; prefer the capture() factory.
 
         Args:
             task: Original nonblank task, 1..12000 characters; recognized secrets are redacted by default.
@@ -121,16 +182,21 @@ class CaptureSession:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
+            persist: ``local``, ``upload``, or ``upload_or_local``. ``None`` uses
+                ``KUMA_CAPTURE_PERSIST`` then defaults to ``upload_or_local``.
+            client: Optional KumaClient for upload modes; ``None`` resolves ordinary credentials.
         Returns:
             Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
         Raises:
             ValidationError: Invalid task or declared rules, without running the Agent.
-            ConfigurationError: Unsupported framework or invalid limits.
+            ConfigurationError: Unsupported framework, invalid limits, or invalid persist mode.
         Side Effects:
             Allocates local state only. Context entry acquires storage/instrumentation;
-            exit finalizes and saves. No credentials, network, upload or Judge request.
+            exit finalizes, saves locally, and may upload. Never Judges.
         """
         validate_framework(framework)
+        self._persist = _resolve_capture_persist(persist)
+        self._client = client
         self._redact_sensitive = redact_sensitive
         self._requirements = _profile(
             task, tools, requirements, redact_sensitive=redact_sensitive
@@ -148,6 +214,7 @@ class CaptureSession:
         self._state = "new"
         self.persistence_status = "not_saved"
         self.persistence_error: str | None = None
+        self.remote_trace_id: str | None = None
 
     @property
     def capture_id(self) -> str:
@@ -195,7 +262,7 @@ class CaptureSession:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
-        """Finalize and persist under the capture's initial policy without hiding Agent failure.
+        """Finalize one trajectory and persist without interrupting Agent outcomes.
 
         Args:
             exc_type: Exception class supplied by with, or None for normal completion.
@@ -204,17 +271,16 @@ class CaptureSession:
         Returns:
             False in every normal return, so an original Agent exception is not suppressed.
         Raises:
-            ConfigurationError: Finalization/save failed on normal exit; inspect
-                persistence_status/error and export() for recoverable finalized data.
+            Never for persistence failure. Inspect persistence_status, persistence_error,
+            and remote_trace_id. Agent exceptions still propagate from the with-block.
         Side Effects:
-            Closes the observation and attempts one local save; marks persistence saved
-            or failed. If an Agent exception/cancellation already exists, preserves it
-            instead of raising the save error. Repeated exit is a no-op; no upload occurs.
+            Closes the observation, attempts one local save of the complete capture, then
+            may upload that same unit when persist is upload or upload_or_local. Does not
+            Judge. Repeated exit is a no-op.
         """
         if self._state != "active":
             return False
         self._state = "closed"
-        failed = False
         try:
             self._observation.__exit__(exc_type, exc, traceback)
             with warned_substep():
@@ -237,16 +303,33 @@ class CaptureSession:
                     redact_sensitive=self._redact_sensitive,
                 )
             self.persistence_status = "saved"
+            self.persistence_error = None
         except Exception:
-            failed = True
             self.persistence_status, self.persistence_error = (
                 "failed",
                 "capture_save_failed",
             )
-        if failed and exc_type is None:
-            raise ConfigurationError(
-                "Capture could not be persisted; inspect session persistence_status and export()"
-            )
+            return False
+        if self._persist == "local" or self._document is None:
+            return False
+        remote_id, upload_error = _upload_capture_document(
+            self._document,
+            redact_sensitive=self._redact_sensitive,
+            client=self._client,
+        )
+        if remote_id is not None:
+            self.remote_trace_id = remote_id
+            self.persistence_status = "uploaded"
+            self.persistence_error = None
+            return False
+        self.persistence_error = upload_error
+        if upload_error == "upload_skipped_empty":
+            # Complete local trajectory with nothing to upload; keep saved.
+            return False
+        if self._persist == "upload":
+            self.persistence_status = "upload_failed"
+        else:
+            self.persistence_status = "local_fallback"
         return False
 
     async def __aenter__(self) -> CaptureSession:
@@ -272,11 +355,10 @@ class CaptureSession:
         Returns:
             False, preserving exception propagation as in __exit__.
         Raises:
-            ConfigurationError: Local save/finalization failure on otherwise normal exit.
+            Never for persistence failure; status fields record local/upload outcomes.
         Side Effects:
-            Synchronously finalizes and saves on the calling thread, without scheduling
-            background work. On cancellation, save failure is exposed through persistence
-            status/error rather than replacing that cancellation. No upload or Judge call.
+            Synchronously finalizes, saves, and may upload on the calling thread, without
+            scheduling background work. Agent cancellation identity is preserved.
         """
         return self.__exit__(exc_type, exc, traceback)
 
@@ -352,8 +434,10 @@ def capture(
     requirements: dict | None = None,
     limits: TraceEvidenceLimits | None = None,
     redact_sensitive: bool = True,
+    persist: str | None = None,
+    client: KumaClient | None = None,
 ) -> CaptureSession:
-    """Record normal Agent execution and save locally; never implicitly upload or Judge.
+    """Record normal Agent execution, persist one trajectory, and never Judge.
 
     Args:
         task: Actual original task, nonblank1..12000 characters; recognized secrets
@@ -376,16 +460,20 @@ def capture(
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; emits RawContentWarning first.
             Existing redaction cannot be undone.
+        persist: ``local``, ``upload``, or ``upload_or_local``. ``None`` uses
+            ``KUMA_CAPTURE_PERSIST`` then defaults to ``upload_or_local``.
+        client: Optional KumaClient for upload modes; ``None`` resolves ordinary credentials.
     Returns:
         One-shot CaptureSession, supporting with/async with and stable capture_id.
     Raises:
         ValidationError: Invalid task/rules. ConfigurationError: Unsupported or
-            unavailable explicit integration, unsafe storage or normal-exit save failure.
+            unavailable explicit integration, unsafe storage, or invalid persist mode.
+            Persistence failure never raises; inspect persistence_status instead.
     Side Effects:
-        Explicit optional process instrumentation and local redacted persistence on
-        exit. No key, model request, network, Case, Judge or credit consumption. User
-        exporters retain their independent behavior. Agent exceptions/cancellation
-        propagate; inspect persistence_status/error if saving also fails.
+        Explicit optional process instrumentation. On exit, saves one complete local
+        capture, then may upload that same unit when persist is upload or
+        upload_or_local. Never Judges or consumes Judge credits. Agent
+        exceptions/cancellation propagate unchanged.
     """
     return CaptureSession(
         task,
@@ -397,6 +485,8 @@ def capture(
         requirements=requirements,
         limits=limits,
         redact_sensitive=redact_sensitive,
+        persist=persist,
+        client=client,
     )
 
 

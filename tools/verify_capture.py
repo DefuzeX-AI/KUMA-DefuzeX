@@ -21,7 +21,7 @@ os.environ["KUMA_DISABLE_UPDATE_CHECK"] = "1"
 
 from kuma import capture, export_capture, judge_capture, list_captures
 from kuma.capture_store import load_capture
-from kuma.errors import ConfigurationError, ValidationError
+from kuma.errors import AuthenticationError, ConfigurationError, ValidationError
 from kuma.trajectory_requirements import requirements_fingerprint
 
 CAPTURE_MODULE = importlib.import_module("kuma.capture")
@@ -248,27 +248,131 @@ assert session.persistence_status=='saved'
             ):
                 raise failure
             self.assertIs(raised.exception, failure)
+            self.assertEqual(recorded.persistence_status, "failed")
             self.assertEqual(recorded.persistence_error, "capture_save_failed")
             self.assertEqual(
                 recorded.export()["observation"]["execution_status"], "failed"
             )
-            with (
-                self.assertRaises(ConfigurationError) as error,
-                patch.object(
-                    CAPTURE_MODULE,
-                    "save_capture",
-                    side_effect=OSError("private OS detail"),
-                ),
-                capture(
+            with patch.object(
+                CAPTURE_MODULE,
+                "save_capture",
+                side_effect=OSError("private OS detail"),
+            ):
+                with capture(
                     "Inspect.",
                     tracer_provider=object(),
                     repo_path=repo,
                     storage_path=store,
-                ),
-            ):
+                    persist="local",
+                ) as failed_save:
+                    pass
+            self.assertEqual(failed_save.persistence_status, "failed")
+            self.assertEqual(failed_save.persistence_error, "capture_save_failed")
+            self.assertIsNone(failed_save.remote_trace_id)
+
+    def test_persist_modes_upload_fallback_and_opt_out(self):
+        with workspace_tree() as (_, repo, store):
+            options = {
+                "tracer_provider": object(),
+                "repo_path": repo,
+                "storage_path": store,
+            }
+            with capture("Inspect.", persist="local", **options) as local_only:
                 pass
-            self.assertNotIn("private OS detail", str(error.exception))
-            self.assertIsNone(error.exception.__context__)
+            self.assertEqual(local_only.persistence_status, "saved")
+            self.assertIsNone(local_only.persistence_error)
+            self.assertIsNone(local_only.remote_trace_id)
+
+            with capture("Inspect.", **options) as empty_default:
+                pass
+            self.assertEqual(empty_default.persistence_status, "saved")
+            self.assertEqual(empty_default.persistence_error, "upload_skipped_empty")
+            self.assertIsNone(empty_default.remote_trace_id)
+
+            with patch.object(
+                CAPTURE_MODULE,
+                "_upload_capture_document",
+                return_value=("trace_synthetic", None),
+            ):
+                with capture("Inspect.", persist="upload_or_local", **options) as up:
+                    pass
+            self.assertEqual(up.persistence_status, "uploaded")
+            self.assertEqual(up.remote_trace_id, "trace_synthetic")
+            self.assertIsNone(up.persistence_error)
+
+            with patch.object(
+                CAPTURE_MODULE,
+                "_upload_capture_document",
+                return_value=(None, "capture_upload_unavailable"),
+            ):
+                with capture(
+                    "Inspect.", persist="upload_or_local", **options
+                ) as fallback:
+                    pass
+            self.assertEqual(fallback.persistence_status, "local_fallback")
+            self.assertEqual(
+                fallback.persistence_error, "capture_upload_unavailable"
+            )
+            self.assertIsNone(fallback.remote_trace_id)
+
+            with patch.object(
+                CAPTURE_MODULE,
+                "_upload_capture_document",
+                return_value=(None, "capture_upload_failed"),
+            ):
+                with capture("Inspect.", persist="upload", **options) as strict:
+                    pass
+            self.assertEqual(strict.persistence_status, "upload_failed")
+            self.assertEqual(strict.persistence_error, "capture_upload_failed")
+
+            document = {
+                "observation": {"spans": [{"name": "model"}]},
+                "requirements": {"objective": "Inspect."},
+            }
+            with (
+                patch.object(
+                    CAPTURE_MODULE,
+                    "prepare_observation",
+                    return_value={"ok": True},
+                ),
+                patch.object(CAPTURE_MODULE, "KumaClient") as factory,
+            ):
+                factory.return_value.trajectory.return_value.upload.return_value = {
+                    "id": "trace_from_client"
+                }
+                remote_id, error = CAPTURE_MODULE._upload_capture_document(
+                    document, redact_sensitive=True
+                )
+            self.assertEqual(remote_id, "trace_from_client")
+            self.assertIsNone(error)
+            with (
+                patch.object(
+                    CAPTURE_MODULE, "prepare_observation", return_value={"ok": True}
+                ),
+                patch.object(CAPTURE_MODULE, "KumaClient") as factory,
+            ):
+                factory.return_value.trajectory.return_value.upload.side_effect = (
+                    AuthenticationError("missing key")
+                )
+                remote_id, error = CAPTURE_MODULE._upload_capture_document(
+                    {"observation": {"spans": [{"name": "model"}]}, "requirements": {}},
+                    redact_sensitive=True,
+                )
+            self.assertIsNone(remote_id)
+            self.assertEqual(error, "capture_upload_unavailable")
+
+            self.assertEqual(
+                CAPTURE_MODULE._resolve_capture_persist(None, environ={}),
+                "upload_or_local",
+            )
+            self.assertEqual(
+                CAPTURE_MODULE._resolve_capture_persist(
+                    None, environ={"KUMA_CAPTURE_PERSIST": "local"}
+                ),
+                "local",
+            )
+            with self.assertRaises(ConfigurationError):
+                CAPTURE_MODULE._resolve_capture_persist("cloud")
 
 
 @unittest.skipUnless(

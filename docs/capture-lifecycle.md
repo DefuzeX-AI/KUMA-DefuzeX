@@ -86,12 +86,17 @@ with capture(task, framework="langgraph") as recorded:
 
 print(recorded.capture_id)
 print(recorded.persistence_status)
+print(recorded.remote_trace_id)
 ```
 
 `my_agent` is your existing configured Agent. KUMA does not replace its model,
-tools, runtime or input. No Kuma credential is needed for this local phase. Set
-the original task at the start, before observing the outcome. Unknown tools remain
-unknown; KUMA does not invent tool rules, reference answers or task success.
+tools, runtime or input. Default persistence is `upload_or_local`: one complete
+local capture is saved first, then the same unit may upload when a Kuma credential
+is available. Missing credentials or upload failure keep the local file and set
+`persistence_status` to `local_fallback` without raising. Use `persist="local"` or
+`KUMA_CAPTURE_PERSIST=local` to opt out of network archival. Set the original task
+at the start, before observing the outcome. Unknown tools remain unknown; KUMA does
+not invent tool rules, reference answers or task success.
 
 After exit, use the printed `cap_...` ID in a separate process:
 
@@ -242,8 +247,9 @@ rewrite parent IDs. Such empty capture is exportable but rejected before Judge.
 ## Python API
 
 `capture(task, *, framework="existing", tracer_provider=None, repo_path=".",
-storage_path=None, tools=None, requirements=None, limits=None)` returns a one-shot
-`CaptureSession`; construction validates local options and entry performs setup.
+storage_path=None, tools=None, requirements=None, limits=None, persist=None,
+client=None)` returns a one-shot `CaptureSession`; construction validates local
+options and entry performs setup.
 
 | Argument | Meaning |
 | --- | --- |
@@ -255,22 +261,28 @@ storage_path=None, tools=None, requirements=None, limits=None)` returns a one-sh
 | `tools` | Optional complete v1 tool policies from the [task/tool contract](trajectory-platform.md). None means unknown; [] explicitly declares no tools. Observed tool names do not become invented policies. |
 | `requirements` | Optional advanced complete v1 profile retaining the exact original task as objective; mutually exclusive with a supplied tools list. No file is required for basic use. Sensitive advanced policies require correction, rather than silently rewriting rules. |
 | `limits` | Optional `TraceEvidenceLimits`; defaults reuse observe limits, minimum2048 bytes, hard5MiB/10000-span observation ceilings. Actual field/body/topology omissions remain visible. |
+| `persist` | `local`, `upload`, or `upload_or_local`. `None` reads `KUMA_CAPTURE_PERSIST`, then defaults to `upload_or_local`. Explicit argument wins over the environment. |
+| `client` | Optional `KumaClient` for upload modes; `None` resolves ordinary KUMA credentials when upload is attempted. |
 
-After exit, `session.capture_id` identifies the durable file. `persistence_status`
-is `not_saved`, `saved` or `failed`; `persistence_error` is null or the safe
-`capture_save_failed` category. `session.export()` returns detached finalized
-capture JSON without I/O, including recovery data after a save failure when
-finalization succeeded. Before finalization it raises `ConfigurationError`.
-`CaptureSession` should be constructed through `capture()`; it is one-shot.
+After exit, `session.capture_id` identifies the durable local file.
+`persistence_status` is one of `not_saved`, `saved`, `uploaded`, `local_fallback`,
+`upload_failed`, or `failed`. `persistence_error` is null or a stable category such
+as `capture_save_failed`, `capture_upload_unavailable`, `capture_upload_failed`, or
+`upload_skipped_empty`. `remote_trace_id` is set only after a successful upload and
+is session-only (local capture files are never rewritten with the remote receipt).
+`session.export()` returns detached finalized capture JSON without I/O, including
+recovery data after a save failure when finalization succeeded. Before finalization
+it raises `ConfigurationError`. `CaptureSession` should be constructed through
+`capture()`; it is one-shot.
 
 Normal execution completion means the Agent returned, not that its task succeeded.
 Entry checks current storage write permission before the Agent block; later disk
 failures remain possible.
 Agent errors remain the original errors; cancellation remains cancellation. KUMA
-saves failed/aborted execution with whatever evidence was actually retained. If
-the disk also fails, it does not replace the original Agent exception; inspect
-persistence_status/error and the in-memory export. On normal completion, save
-failure raises a safe `ConfigurationError` rather than pretending persistence worked.
+saves failed/aborted execution with whatever evidence was actually retained. Persistence
+never raises: inspect `persistence_status` / `persistence_error` / `remote_trace_id`
+and the in-memory export. Local save runs first for every mode; upload modes then
+attempt one trajectory upload of that same complete unit and never Judge.
 
 `list_captures(*, repo_path=".", storage_path=None, limit=20)` returns metadata-only
 summaries, newest local file first. limit is integer1..100; no automatic pagination,

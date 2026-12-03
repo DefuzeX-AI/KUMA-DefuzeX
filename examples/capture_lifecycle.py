@@ -40,6 +40,7 @@ def run_sample(
             repo_path=repo_path,
             storage_path=storage_path,
             redact_sensitive=redact_sensitive,
+            persist="local",
         ) as recorded,
     ):
         result = calls[framework]()
