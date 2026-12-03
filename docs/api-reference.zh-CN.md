@@ -601,6 +601,8 @@ Record normal Agent execution, save locally first, then follow acknowledged brow
 
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
 
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
+
 <!-- api-parameters:capture:end -->
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
@@ -696,6 +698,8 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
+
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
 
 <!-- api-parameters:CaptureSession:end -->
 
@@ -1397,6 +1401,8 @@ No module-global `openai` facade or Azure/realtime/entire-upstream compatibility
 | `limits` | TraceEvidenceLimits \| None | `None` | Existing bounded observation defaults; omissions remain explicit. |
 | `redact_sensitive` | bool | `True` | Strict opt-out False warns before plaintext retention; cannot restore previously redacted content. |
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
+
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
 
 <!-- api-parameters:OpenAI.capture:end -->
 

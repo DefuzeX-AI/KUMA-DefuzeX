@@ -44,6 +44,28 @@ store_module = importlib.import_module("kuma.capture_store")
 wiring = importlib.import_module("kuma.capture_instrumentation")
 
 
+class PersistPolicyTests(unittest.TestCase):
+    def test_closed_modes_and_local_veto_before_entry(self):
+        for env in (None, "local", "upload_or_local"):
+            for mode in (None, "local", "upload_or_local"):
+                for auto in (None, False, True):
+                    with patch.dict(os.environ):
+                        os.environ.pop("KUMA_CAPTURE_PERSIST", None)
+                        if env is not None:
+                            os.environ["KUMA_CAPTURE_PERSIST"] = env
+                        session = capture("Offline", persist=mode, auto_upload=auto)
+                        expected = False if "local" in (env, mode) else auto
+                        self.assertIs(session._auto_upload, expected)
+        for value in ("", "upload", "LOCAL", " local", 1, False, [], {}):
+            with self.subTest(value=value), self.assertRaises(ConfigurationError):
+                capture("Offline", persist=value)
+        with (
+            patch.dict(os.environ, {"KUMA_CAPTURE_PERSIST": "invalid"}),
+            self.assertRaises(ConfigurationError),
+        ):
+            capture("Offline", persist="local")
+
+
 class ModelContentBoundaryTests(unittest.TestCase):
     def test_indexed_metadata_is_not_a_body(self):
         from kuma.evidence.trace_model_content import map_model_content

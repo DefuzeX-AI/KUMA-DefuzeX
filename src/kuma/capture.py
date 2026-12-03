@@ -36,6 +36,24 @@ from .trajectory_privacy import (
 from .trajectory_requirements import requirements_template, validate_requirements
 
 
+def _upload_policy(persist: str | None, auto_upload: bool | None) -> bool | None:
+    """Resolve explicit/environment local vetoes before capture without granting consent.
+
+    Both selectors must be absent or a closed mode. Either local veto wins;
+    upload_or_local only preserves the existing auto_upload/consent decision.
+    Read the environment once at construction, never during exit or recovery.
+    """
+    modes = (persist, os.environ.get("KUMA_CAPTURE_PERSIST"))
+    for mode in modes:
+        if mode is not None and (
+            type(mode) is not str or mode not in ("local", "upload_or_local")
+        ):
+            raise ConfigurationError(
+                "persist and KUMA_CAPTURE_PERSIST must be local or upload_or_local"
+            )
+    return False if "local" in modes else auto_upload
+
+
 def _profile(
     task: str, tools: Any, requirements: dict | None, *, redact_sensitive: bool = True
 ) -> dict:
@@ -109,6 +127,7 @@ class CaptureSession:
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
+        persist: str | None = None,
     ) -> None:
         """Construct a one-shot local capture; prefer the capture() factory.
 
@@ -126,6 +145,10 @@ class CaptureSession:
                 Existing redaction cannot be undone.
             auto_upload: Strict bool or None. None follows acknowledged browser consent;
                 False disables. True requires existing consent and never authorizes raw upload.
+            persist: None (default), local or upload_or_local. None adds no override.
+                KUMA_CAPTURE_PERSIST accepts the same two strings. Either local value
+                disables automatic upload even with auto_upload=True; upload_or_local
+                retains consent checks and cannot override auto_upload=False or raw policy.
         Returns:
             Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
         Raises:
@@ -139,7 +162,7 @@ class CaptureSession:
         validate_framework(framework)
         if auto_upload is not None and type(auto_upload) is not bool:
             raise ValidationError("auto_upload must be a boolean or None")
-        self._auto_upload = auto_upload
+        self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
         self.uploaded_trace_id: str | None = None
@@ -417,6 +440,7 @@ def capture(
     limits: TraceEvidenceLimits | None = None,
     redact_sensitive: bool = True,
     auto_upload: bool | None = None,
+    persist: str | None = None,
 ) -> CaptureSession:
     """Record normal Agent execution, save locally and follow explicit browser upload consent.
 
@@ -443,6 +467,10 @@ def capture(
             Existing redaction cannot be undone.
         auto_upload: Strict bool or None, default None follows acknowledged browser consent.
             False disables. True cannot grant consent; raw captures never automatically upload.
+        persist: None (default), local or upload_or_local. KUMA_CAPTURE_PERSIST accepts
+            the same strings; either local value is a hard automatic-upload veto.
+            upload_or_local preserves consent checks and auto_upload=False, not a promise
+            of upload. Both selectors are validated once before capture begins.
     Returns:
         One-shot CaptureSession, supporting with/async with and stable capture_id.
     Raises:
@@ -466,6 +494,7 @@ def capture(
         limits=limits,
         redact_sensitive=redact_sensitive,
         auto_upload=auto_upload,
+        persist=persist,
     )
 
 

@@ -64,6 +64,36 @@ Raw captures never automatically upload, even with True. Raw APIs remain separat
 explicit and warned. Previously redacted data cannot be restored. Known-pattern
 redaction is not a guarantee that every sensitive value has been found.
 
+### Explicit local mode
+
+Use `capture(task, persist="local")` (or `client.capture(task, persist="local")`)
+to save locally without automatic KUMA upload, even with enabled browser consent
+and `auto_upload=True`. Set `KUMA_CAPTURE_PERSIST=local` for the same process-wide
+opt-out. Either local selector wins: an API `upload_or_local` cannot override an
+environment `local`, and vice versa. Independent user exporters are unaffected.
+
+The only other accepted value is `upload_or_local`: save first, then apply existing
+consent, account/origin and privacy checks. It never grants consent, promises upload,
+or overrides `auto_upload=False`. A manual/environment API key is not consent.
+`persist=None` and an unset environment variable preserve existing behavior.
+Both values are validated once at capture construction; invalid values, including
+an empty environment value or `upload`, raise ConfigurationError before capture.
+Changing the environment after construction does not change that task's policy.
+This controls automatic exit upload, not a later explicit recovery command.
+
+```python
+import kuma
+
+with kuma.capture("Inspect the local task", persist="local") as session:
+    pass  # Run your Agent here; an empty capture remains explicitly incomplete.
+print(session.persistence_status, session.upload_status)  # saved, disabled
+```
+
+The explicit local mode and environment opt-out were informed by Moshi Wei's
+[PR #179](https://github.com/DefuzeX-AI/KUMA-DefuzeX/pull/179). The existing
+acknowledged-consent pipeline remains the implementation; no alternate upload
+pipeline or automatic authorization from API keys is introduced.
+
 ## Failure and recovery
 
 Capture completeness, persistence_status and upload_status are independent. Saved

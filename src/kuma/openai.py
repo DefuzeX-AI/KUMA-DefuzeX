@@ -38,6 +38,7 @@ class _CaptureClient:
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
+        persist: str | None = None,
     ) -> CaptureSession:
         """Create one explicit Agent task scope using existing OpenAI capture wiring.
 
@@ -57,6 +58,9 @@ class _CaptureClient:
                 retention; cannot recover content redacted in an earlier capture.
             auto_upload: Strict bool or None, default None follows acknowledged browser consent.
                 False disables; True does not grant consent. Raw captures never auto-upload.
+            persist: None (default), local or upload_or_local. Either this parameter or
+                KUMA_CAPTURE_PERSIST=local disables automatic upload, even with True.
+                upload_or_local keeps ordinary consent/raw/auto_upload checks unchanged.
         Returns:
             Existing one-shot CaptureSession for with or async with. After exit, use
             export() and capture_to_atif() with explicit Agent name/version declarations.
@@ -94,6 +98,7 @@ class _CaptureClient:
             limits=limits,
             redact_sensitive=redact_sensitive,
             auto_upload=auto_upload,
+            persist=persist,
         )
 
 

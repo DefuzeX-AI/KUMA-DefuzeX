@@ -714,6 +714,52 @@ class BrowserUploadTests(unittest.TestCase):
         os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
         "Optional OTel capture matrix",
     )
+    def test_explicit_persist_modes_with_real_consent_and_wrapper(self):
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from kuma.openai import OpenAI
+
+        self.auth.login(open_browser=False)
+        provider = TracerProvider()
+        self.addCleanup(provider.shutdown)
+        client = OpenAI(api_key="synthetic-provider-key")
+        self.addCleanup(client.close)
+        for env, mode, auto in (
+            ("local", "upload_or_local", True),
+            ("upload_or_local", "local", True),
+            ("upload_or_local", "upload_or_local", False),
+            ("upload_or_local", "upload_or_local", True),
+        ):
+            with patch.dict(os.environ, {"KUMA_CAPTURE_PERSIST": env}):
+                with (
+                    client.capture(
+                        "Synthetic task",
+                        tracer_provider=provider,
+                        repo_path=self.repo,
+                        storage_path=self.saved,
+                        persist=mode,
+                        auto_upload=auto,
+                    ) as session,
+                    provider.get_tracer("offline.persist").start_as_current_span(
+                        "model"
+                    ) as span,
+                ):
+                    span.set_attribute("gen_ai.operation.name", "chat")
+                    span.set_attribute("input.value", "Input")
+                    span.set_attribute("output.value", "Output")
+                self.assertEqual(session.persistence_status, "saved")
+                expected = (
+                    "uploaded"
+                    if env == mode == "upload_or_local" and auto
+                    else "disabled"
+                )
+                self.assertEqual(session.upload_status, expected)
+        self.assertEqual(len(self.receipts), 1)
+
+    @unittest.skipUnless(
+        os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
+        "Optional OTel capture matrix",
+    )
     def test_capture_upload_recovery_cli_and_async_cancellation(self):
         from argparse import Namespace
 
