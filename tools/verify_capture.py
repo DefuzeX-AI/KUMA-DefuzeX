@@ -16,7 +16,7 @@ import threading
 import unittest
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -630,15 +630,19 @@ class BrowserUploadTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_port}"
-        self.enterContext(
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        contexts.enter_context(
             patch.dict(
                 os.environ,
                 {"KUMA_CONFIG_HOME": str(self.root / "config"), "KUMA_API_KEY": ""},
             )
         )
-        self.enterContext(patch.object(self.storage, "vault", return_value=Vault()))
+        contexts.enter_context(
+            patch.object(self.storage, "vault", return_value=Vault())
+        )
         for module in (self.storage, self.wire, self.upload):
-            self.enterContext(patch.object(module, "API_BASE", self.base))
+            contexts.enter_context(patch.object(module, "API_BASE", self.base))
 
     def respond(self, path, body):
         """Provide frozen synthetic grant/import results through an actual HTTP server."""
