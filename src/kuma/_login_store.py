@@ -63,16 +63,22 @@ def vault():
 
 
 def _windows_private(path: Path) -> None:
-    """Protect a managed path with owner/System-only DACL; fail if Windows refuses.
+    """Set current-user ownership and owner/System-only DACL on a new managed object.
 
-    OWNER RIGHTS is the well-known owner trustee, not a username expanded by a shell.
-    This never touches legacy credentials or any parent outside our managed directory.
+    Elevated Windows tokens can create objects owned by their default group.
+    Callers invoke this only after creation or atomic replacement, after checking
+    any pre-existing object. Existing foreign ownership is never repaired on read.
+    This never touches legacy credentials or ancestors outside the managed leaf.
     """
     if os.name != "nt":
         path.chmod(0o700 if path.is_dir() else 0o600)
         return
     import ctypes
     from ctypes import wintypes
+
+    from ._login_permissions import _windows_security
+
+    _, current, _ = _windows_security(path)
 
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -90,11 +96,14 @@ def _windows_private(path: Path) -> None:
     set_security.restype = wintypes.BOOL
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     if not convert(
-        "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)", 1, ctypes.byref(descriptor), None
+        f"O:{current}D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)",
+        1,
+        ctypes.byref(descriptor),
+        None,
     ):
         raise OSError
     try:
-        if not set_security(str(path), 0x80000004, descriptor):
+        if not set_security(str(path), 0x80000005, descriptor):
             raise OSError
     finally:
         kernel.LocalFree(descriptor)
