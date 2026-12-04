@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -45,8 +46,9 @@ class KumaClient:
             ``KUMA_API_KEY`` and then the local credential file. Construction may
             remain unauthenticated, but read methods then raise an authentication
             error.
-        base_url: Public Backend API base URL. Remote URLs require HTTPS;
-            loopback HTTP is accepted for local integration testing.
+        base_url: Public Backend API base URL. The default resolves
+            ``KUMA_BASE_URL`` then the hosted DefuzeX endpoint. Remote URLs
+            require HTTPS; loopback HTTP is accepted for local integration.
         timeout: Positive finite timeout in seconds for each HTTP request.
         transport: Optional boundary callable used by deterministic integration
             tests. Ordinary users should leave it as ``None``.
@@ -63,8 +65,8 @@ class KumaClient:
         Construction makes no request and does not prove server acceptance.
 
     Side Effects:
-        May read ``KUMA_API_KEY`` or the user credential file. Public read
-        methods each perform one Backend GET request without retry.
+        May read ``KUMA_BASE_URL``, ``KUMA_API_KEY``, or the user credential file.
+        Public read methods each perform one Backend GET request without retry.
 
     Security/Privacy:
         ``repr`` exposes only URL and whether a key exists, never its value. This
@@ -86,7 +88,7 @@ class KumaClient:
 
         Args:
             api_key: Optional explicit opaque credential; see the class contract.
-            base_url: Public Backend base URL.
+            base_url: Public Backend base URL; default follows ``KUMA_BASE_URL``.
             timeout: Per-request deadline in seconds.
             transport: Optional HTTP boundary replacement for tests.
 
@@ -97,6 +99,8 @@ class KumaClient:
             An authenticated internal Backend client exists only when a key was
             resolved. No HTTP request has occurred.
         """
+        if base_url == DEFAULT_BASE_URL:
+            base_url = os.environ.get("KUMA_BASE_URL") or DEFAULT_BASE_URL
         self.base_url = _validate_base_url(base_url)
         self.timeout = _validate_timeout(timeout)
         resolved_key = resolve_api_key(api_key, required=False)
