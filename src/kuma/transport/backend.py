@@ -1305,7 +1305,7 @@ class BackendClient:
         self.base_url = _validate_base_url(base_url)
         self.timeout = _validate_timeout(timeout)
         self.max_retries = validate_max_retries(max_retries)
-        self._api_key = resolve_api_key(api_key)
+        self._api_key = resolve_api_key(api_key, base_url=self.base_url)
         self._transport: _InternalWireTransport = transport or _wire_transport
 
     def __repr__(self) -> str:

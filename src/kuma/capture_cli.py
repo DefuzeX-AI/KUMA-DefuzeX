@@ -116,12 +116,30 @@ def _judge(args: argparse.Namespace, *, redact_sensitive: bool) -> int:
     return 0 if result["review_status"] == "completed" else 2
 
 
+def cmd_capture_upload(args: Any) -> int:
+    """Resume one authorized saved upload; report safe status without evaluating it."""
+    from ._capture_upload import upload_capture
+
+    result = upload_capture(
+        args.capture_id, repo_path=args.repo_path, storage_path=args.storage_path
+    )
+    print(json.dumps(result))
+    return 0 if result["upload_status"] == "uploaded" else 2
+
+
 def add_capture_parser(subparsers: Any) -> None:
     """Register durable capture operations without importing optional framework libraries."""
     captures = subparsers.add_parser(
         "captures", help="list, export or explicitly Judge saved executions"
     )
     commands = captures.add_subparsers(dest="captures_command", required=True)
+    uploaded = commands.add_parser(
+        "upload", help="explicitly resume saved redacted capture upload; no Judge"
+    )
+    uploaded.add_argument("capture_id")
+    uploaded.add_argument("--repo-path", default=".")
+    uploaded.add_argument("--storage-path")
+    uploaded.set_defaults(func=cmd_capture_upload)
     listed = commands.add_parser(
         "list",
         help="list local capture IDs and gap metadata; saved does not mean spans were captured",

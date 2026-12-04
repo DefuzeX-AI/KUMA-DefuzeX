@@ -583,7 +583,7 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 
 ### capture
 
-Record normal Agent execution and save locally; never implicitly upload or Judge.
+Record normal Agent execution, save locally first, then follow acknowledged browser upload consent. Never automatically Judge.
 
 <!-- api-parameters:capture:start -->
 
@@ -599,13 +599,17 @@ Record normal Agent execution and save locally; never implicitly upload or Judge
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing observation limits. Omissions and zero capture remain visible; no hidden whole-field truncation. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
+| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
+
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
+
 <!-- api-parameters:capture:end -->
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
 
 **Raises:** ValidationError: Invalid task/rules. ConfigurationError: Unsupported or unavailable explicit integration, unsafe storage or normal-exit save failure.
 
-**Side Effects:** Explicit optional process instrumentation and local redacted persistence on exit. No key, model request, network, Case, Judge or credit consumption. User exporters retain their independent behavior. Agent exceptions/cancellation propagate; inspect persistence_status/error if saving also fails.
+**Side Effects:** Explicit optional instrumentation and local persistence, followed by at most one consented redacted import. No automatic Case/Judge/model call. User exporters remain independent. Inspect persistence_status/error and upload_status/error separately; Agent errors are not masked.
 
 ### export_capture
 
@@ -693,13 +697,17 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for observation defaults; at least 2048 bytes. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
+| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
+
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
+
 <!-- api-parameters:CaptureSession:end -->
 
 **Returns:** Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
 
 **Raises:** ValidationError: Invalid task or declared rules, without running the Agent. ConfigurationError: Unsupported framework or invalid limits.
 
-**Side Effects:** Allocates local state only. Context entry acquires storage/instrumentation; exit finalizes and saves. No credentials, network, upload or Judge request.
+**Side Effects:** Construction allocates local state only. Entry acquires storage/instrumentation; exit saves locally before any consented redacted import. No automatic Judge request.
 
 ### CaptureSession.capture_id
 
@@ -797,7 +805,7 @@ Finalize on async exit while retaining the original cancellation identity.
 
 **Raises:** ConfigurationError: Local save/finalization failure on otherwise normal exit.
 
-**Side Effects:** Synchronously finalizes and saves on the calling thread, without scheduling background work. On cancellation, save failure is exposed through persistence status/error rather than replacing that cancellation. No upload or Judge call.
+**Side Effects:** Finalizes on the owning context; bounded consented HTTP is offloaded. Existing cancellation saves locally and defers network. Cancellation after POST has an unknown server outcome. No automatic Judge or retry.
 
 ### Judge model-budget notice
 
@@ -976,6 +984,8 @@ Explicitly import a prepared submission with declared version/case/tags; never e
 | `case_id` | str \| None | `None` | Optional stable caller test-case ID up to 128 characters; required for version matching. |
 | `tags` | list[str] \| None | `None` | Optional list of up to 32 labels of 1..120 characters, default empty. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+
+| `idempotency_key` | str \| None | `None` | Stable8..200 ASCII request key for identical import recovery; omitted behavior remains unchanged. No Judge. |
 
 <!-- api-parameters:TrajectoryClient.upload:end -->
 
@@ -1369,3 +1379,101 @@ Other HTTP details remain discarded; unknown async detail shapes remain rejected
 Remote free-form messages, private paths and raw model responses are never shown.
 Details do not change retryability, pending identity, billing or automatic retry
 policy. See the [unreleased error change notes](public-error-diagnostics.md).
+## Optional OpenAI clients
+
+`from kuma.openai import OpenAI, AsyncOpenAI` adds only `client.capture(...)`.
+Constructors, provider URLs/keys/models, request options, responses, exceptions,
+retries and streaming close methods are inherited from the installed OpenAI SDK.
+Install `kuma-defuzex[capture-openai]`; base `import kuma` needs no OpenAI dependency.
+No module-global `openai` facade or Azure/realtime/entire-upstream compatibility is promised.
+
+### OpenAI.capture / AsyncOpenAI.capture
+
+<!-- api-parameters:OpenAI.capture:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `task` | str | Required | Original nonblank task, 1..12000 characters; never sent to the provider by this helper. |
+| `tracer_provider` | Any | `None` | Preserve this compatible OTel provider; otherwise reuse compatible global/KUMA wiring. |
+| `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path; not scanned. |
+| `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint parent or default ~/.kuma-captures; managed capture is saved on exit. |
+| `tools` | list[dict] \| None | `None` | Complete declared policies, unknown by default; [] means no tools, not an execution trace. |
+| `requirements` | dict \| None | `None` | Advanced v1 rules matching task; excludes tools. |
+| `limits` | TraceEvidenceLimits \| None | `None` | Existing bounded observation defaults; omissions remain explicit. |
+| `redact_sensitive` | bool | `True` | Strict opt-out False warns before plaintext retention; cannot restore previously redacted content. |
+| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
+
+| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
+
+<!-- api-parameters:OpenAI.capture:end -->
+
+Returns the existing one-shot CaptureSession (`with` or `async with`), not a new
+client or background job. Invalid options raise ValidationError/ConfigurationError;
+entry also checks optional integration/storage. Original Agent exceptions and
+cancellation take priority over persistence failures. Export only after exit.
+
+Import/constructor/no-scope calls do not create KUMA capture files or upload.
+Entry explicitly enables/reuses the existing process-wide OpenInference hook;
+recording is context-local, **not filtered to this client**. Native and wrapped
+clients in the same scope are recorded once per observed invocation. Existing
+external hooks/exporters and the global provider are not replaced or uninstalled;
+their own export/privacy policies remain their owner's responsibility. Use an
+existing capture instead of nesting a second scope for the same task.
+
+See [OpenAI capture](openai-capture.md) for streaming and async examples, privacy,
+tool-execution limits and explicit Agent identity when deriving ATIF.
+
+## Browser authorization and upload consent
+
+These operations are explicit. Imports do not read the vault or open a browser.
+See [browser login](browser-login.md) for credential precedence, expiry, read/write
+scopes, native-vault requirements, cancellation and nonsecret recovery records.
+
+### login
+<!-- api-parameters:login:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `open_browser` | bool | `True` | Open the trusted system-browser approval page; False prints the URL/code only. |
+| `timeout` | float | `600` | Total pending-poll wait in seconds, positive and at most600. |
+| `resume` | bool | `True` | Recover pending delivery or reuse active login; False explicitly starts a new grant. |
+<!-- api-parameters:login:end -->
+
+Returns safe account, service, approved upload preference, expiry and shadowed flag.
+Raises KumaError for denial/expiry, unsafe input, unavailable native vault or network/storage
+failure. Performs explicit authorization HTTP, optional browser opening and durable vault/profile
+writes. It does not upload captures or start Judge.
+
+### logout
+<!-- api-parameters:logout:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `revoke` | bool | `True` | Revoke only the selected managed key; False removes local selection only. |
+<!-- api-parameters:logout:end -->
+
+Returns local status and server_revoked; no secret. Raises KumaError on storage/remote
+failure after local consent has been disabled. Preserves manual credentials and all
+local/remote captures. Does not claim remote revocation when offline/local-only.
+
+### set_auto_upload
+<!-- api-parameters:set_auto_upload:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | bool | Required | Locally disable or re-enable still-valid previously approved redacted upload consent. |
+<!-- api-parameters:set_auto_upload:end -->
+
+Returns None. Raises ConfigurationError for missing consent/acknowledgment or inaccessible
+storage. Writes one local CAS revision, no HTTP; True cannot grant missing browser consent.
+Already dispatched requests cannot be recalled.
+
+### upload_capture
+<!-- api-parameters:upload_capture:start -->
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `identifier` | str | Required | Existing saved cap_ ID, not a filename or URL. |
+| `repo_path` | str \| os.PathLike | `'.'` | Original local workspace; no repository scan. |
+| `storage_path` | str \| os.PathLike \| None | `None` | Original external capture parent, or default managed store. |
+<!-- api-parameters:upload_capture:end -->
+
+Returns safe upload_status/error/uploaded_trace_id. Raises KumaError for unreadable,
+invalid or raw capture before dispatch. Reads the exact saved capture, checks original
+identity/origin/hash and attempts at most one same-key import, never Judge or a new paid key.
+Changed bindings conflict. Raw captures cannot use this automatic-upload recovery API.

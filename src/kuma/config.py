@@ -485,6 +485,7 @@ def resolve_api_key(
     environ: Mapping[str, str] | None = None,
     stored_path: Path | None = None,
     required: bool = True,
+    base_url: str | None = None,
 ) -> str | None:
     """Resolve one API key using the documented precedence order.
 
@@ -496,6 +497,8 @@ def resolve_api_key(
             explicit nor environment key is available.
         required: When ``True``, absence is an authentication error; when
             ``False``, absence returns ``None`` for credential-optional clients.
+        base_url: Selected normalized service base, or None for the official service.
+            Browser-managed stored credentials cannot be selected for another origin/path.
 
     Returns:
         Validated opaque key, or ``None`` only when ``required`` is ``False`` and
@@ -515,9 +518,13 @@ def resolve_api_key(
     """
 
     env = os.environ if environ is None else environ
-    candidate = (
-        explicit or env.get("KUMA_API_KEY") or read_stored_api_key(path=stored_path)
-    )
+    candidate = explicit or env.get("KUMA_API_KEY") or None
+    if candidate is None and stored_path is None:
+        from ._login_store import selected_key
+
+        candidate = selected_key(base_url=base_url)
+    if candidate is None:
+        candidate = read_stored_api_key(path=stored_path)
     if candidate is None:
         if required:
             raise AuthenticationError(

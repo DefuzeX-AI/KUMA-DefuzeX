@@ -36,6 +36,24 @@ from .trajectory_privacy import (
 from .trajectory_requirements import requirements_template, validate_requirements
 
 
+def _upload_policy(persist: str | None, auto_upload: bool | None) -> bool | None:
+    """Resolve explicit/environment local vetoes before capture without granting consent.
+
+    Both selectors must be absent or a closed mode. Either local veto wins;
+    upload_or_local only preserves the existing auto_upload/consent decision.
+    Read the environment once at construction, never during exit or recovery.
+    """
+    modes = (persist, os.environ.get("KUMA_CAPTURE_PERSIST"))
+    for mode in modes:
+        if mode is not None and (
+            type(mode) is not str or mode not in ("local", "upload_or_local")
+        ):
+            raise ConfigurationError(
+                "persist and KUMA_CAPTURE_PERSIST must be local or upload_or_local"
+            )
+    return False if "local" in modes else auto_upload
+
+
 def _profile(
     task: str, tools: Any, requirements: dict | None, *, redact_sensitive: bool = True
 ) -> dict:
@@ -85,10 +103,12 @@ def _profile(
 class CaptureSession:
     """One-shot sync/async execution window with policy-bound local persistence.
 
-    Construct with capture(). It never runs an Agent, uploads or evaluates. Optional
+    Construct with capture(). It never runs an Agent or evaluates. Optional
     process hooks are explicit; original observe() remains non-persistent. On exit,
     save failure is raised only when it cannot mask an Agent exception/cancellation.
     persistence_status/error expose such failures without raw OS or Agent messages.
+    Acknowledged browser consent can enable redacted upload after local save;
+    upload_status/error/trace ID are separate from persistence and capture completeness.
     """
 
     @privacy_operation(
@@ -106,6 +126,8 @@ class CaptureSession:
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool = True,
+        auto_upload: bool | None = None,
+        persist: str | None = None,
     ) -> None:
         """Construct a one-shot local capture; prefer the capture() factory.
 
@@ -121,6 +143,12 @@ class CaptureSession:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
+            auto_upload: Strict bool or None. None follows acknowledged browser consent;
+                False disables. True requires existing consent and never authorizes raw upload.
+            persist: None (default), local or upload_or_local. None adds no override.
+                KUMA_CAPTURE_PERSIST accepts the same two strings. Either local value
+                disables automatic upload even with auto_upload=True; upload_or_local
+                retains consent checks and cannot override auto_upload=False or raw policy.
         Returns:
             Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
         Raises:
@@ -128,9 +156,16 @@ class CaptureSession:
             ConfigurationError: Unsupported framework or invalid limits.
         Side Effects:
             Allocates local state only. Context entry acquires storage/instrumentation;
-            exit finalizes and saves. No credentials, network, upload or Judge request.
+            exit finalizes and saves, then may perform one consented redacted upload.
+            Construction does not resolve credentials or access network. No Judge request.
         """
         validate_framework(framework)
+        if auto_upload is not None and type(auto_upload) is not bool:
+            raise ValidationError("auto_upload must be a boolean or None")
+        self._auto_upload = _upload_policy(persist, auto_upload)
+        self.upload_status = "disabled"
+        self.upload_error: str | None = None
+        self.uploaded_trace_id: str | None = None
         self._redact_sensitive = redact_sensitive
         self._requirements = _profile(
             task, tools, requirements, redact_sensitive=redact_sensitive
@@ -194,7 +229,7 @@ class CaptureSession:
         self._state = "active"
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+    def _finalize(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         """Finalize and persist under the capture's initial policy without hiding Agent failure.
 
         Args:
@@ -249,6 +284,38 @@ class CaptureSession:
             )
         return False
 
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        """Save locally first, then attempt only consented redacted upload; preserve Agent errors.
+
+        Args:
+            exc_type: Original exception class or None for normal completion.
+            exc: Original Agent exception instance or None, never copied into upload diagnostics.
+            traceback: Original traceback or None, forwarded to observation finalization.
+        Returns:
+            False; original Agent exceptions propagate and repeated exit does no work.
+        Raises:
+            ConfigurationError: Local finalization/save failure only on otherwise normal exit.
+        Side Effects:
+            Finalizes in the owning context and saves locally before optional bounded import.
+            Upload failures remain safe status/warnings, not Agent failures. Cancellation and
+            sync exit on a running event loop defer network. No paid Judge or automatic retry.
+        """
+        import asyncio
+
+        from ._capture_upload import upload_sync
+
+        active = self._state == "active"
+        self._finalize(exc_type, exc, traceback)
+        if active:
+            upload_sync(
+                self,
+                cancelling=exc_type is not None
+                and issubclass(
+                    exc_type, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
+                ),
+            )
+        return False
+
     async def __aenter__(self) -> CaptureSession:
         """Enter the same capture lifecycle from async with.
 
@@ -274,11 +341,31 @@ class CaptureSession:
         Raises:
             ConfigurationError: Local save/finalization failure on otherwise normal exit.
         Side Effects:
-            Synchronously finalizes and saves on the calling thread, without scheduling
-            background work. On cancellation, save failure is exposed through persistence
-            status/error rather than replacing that cancellation. No upload or Judge call.
+            Finalizes and saves on the owning context; only bounded consented upload HTTP is
+            offloaded to a worker. Existing cancellation defers upload. Cancellation after
+            dispatch is an unknown remote outcome, not guaranteed cancellation of that request.
+            Original Agent errors win; no paid Judge or automatic retry occurs.
         """
-        return self.__exit__(exc_type, exc, traceback)
+        import asyncio
+
+        from ._capture_upload import upload_async
+
+        active = self._state == "active"
+        self._finalize(exc_type, exc, traceback)
+        if active:
+            try:
+                await upload_async(
+                    self,
+                    cancelling=exc_type is not None
+                    and issubclass(
+                        exc_type,
+                        (asyncio.CancelledError, KeyboardInterrupt, SystemExit),
+                    ),
+                )
+            except asyncio.CancelledError:
+                if exc_type is None:
+                    raise
+        return False
 
     @privacy_operation(
         "Original capture content is returned as local data; saving it creates plaintext."
@@ -352,8 +439,10 @@ def capture(
     requirements: dict | None = None,
     limits: TraceEvidenceLimits | None = None,
     redact_sensitive: bool = True,
+    auto_upload: bool | None = None,
+    persist: str | None = None,
 ) -> CaptureSession:
-    """Record normal Agent execution and save locally; never implicitly upload or Judge.
+    """Record normal Agent execution, save locally and follow explicit browser upload consent.
 
     Args:
         task: Actual original task, nonblank1..12000 characters; recognized secrets
@@ -376,6 +465,12 @@ def capture(
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; emits RawContentWarning first.
             Existing redaction cannot be undone.
+        auto_upload: Strict bool or None, default None follows acknowledged browser consent.
+            False disables. True cannot grant consent; raw captures never automatically upload.
+        persist: None (default), local or upload_or_local. KUMA_CAPTURE_PERSIST accepts
+            the same strings; either local value is a hard automatic-upload veto.
+            upload_or_local preserves consent checks and auto_upload=False, not a promise
+            of upload. Both selectors are validated once before capture begins.
     Returns:
         One-shot CaptureSession, supporting with/async with and stable capture_id.
     Raises:
@@ -383,9 +478,10 @@ def capture(
             unavailable explicit integration, unsafe storage or normal-exit save failure.
     Side Effects:
         Explicit optional process instrumentation and local redacted persistence on
-        exit. No key, model request, network, Case, Judge or credit consumption. User
-        exporters retain their independent behavior. Agent exceptions/cancellation
-        propagate; inspect persistence_status/error if saving also fails.
+        exit, then at most one bounded redacted trajectory import when acknowledged matching
+        consent permits. No Case, Judge or model credit consumption. User exporters retain
+        their independent behavior. Agent exceptions/cancellation propagate; inspect
+        persistence_status/error and independent upload_status/error for recovery.
     """
     return CaptureSession(
         task,
@@ -397,6 +493,8 @@ def capture(
         requirements=requirements,
         limits=limits,
         redact_sensitive=redact_sensitive,
+        auto_upload=auto_upload,
+        persist=persist,
     )
 
 

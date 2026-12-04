@@ -4,6 +4,7 @@ Importing this module only binds types and functions; it does not read
 credentials, inspect the environment, access the network, or create files.
 """
 
+from ._capture_upload import upload_capture
 from ._version import __version__
 from .api import configure, create_run
 from .capture import CaptureSession, capture, export_capture, judge_capture
@@ -48,6 +49,7 @@ from .exceptions import (
     KumaRateLimitError,
     KumaTimeoutError,
 )
+from .login import login, logout, set_auto_upload
 from .observation import ObservationSession, observe
 from .repository.strategy_groups import (
     STRATEGY_GROUP_CATALOG_SCHEMA_VERSION,
@@ -138,13 +140,17 @@ __all__ = [
     "list_captures",
     "list_requests",
     "load_agent_capabilities",
+    "login",
+    "logout",
     "observe",
     "resume_request",
     "save_agent_capabilities",
     "scan_agent_tool_manifest",
     "scan_agent_tools",
+    "set_auto_upload",
     "show_request",
     "to_json",
+    "upload_capture",
     "validate_agent_capabilities",
     "validate_strategy_group_catalog",
     "validate_strategy_group_declaration",

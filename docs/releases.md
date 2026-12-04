@@ -6,7 +6,26 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
-## 0.7.4 candidate
+## 0.7.5 candidate
+
+Optional convenience update: `kuma.openai.OpenAI` and `AsyncOpenAI` inherit the
+upstream clients and add `client.capture(task, ...)`, an explicit local task
+scope. No automatic Judge, gateway routing, client retry changes or
+Harbor dependency is added. Existing capture, privacy and ATIF APIs are reused;
+Agent identity remains an explicit declaration when deriving ATIF. Streaming
+early exit/cancellation can leave capture gaps, which remain visible. Existing
+OpenInference hooks are process-wide; capture recording is context-local, not
+restricted to the wrapped client. See [OpenAI capture](openai-capture.md).
+
+The cumulative candidate also adds explicit browser login with native-vault
+credential storage and consent-bound redacted upload after local capture save.
+This applies to ordinary capture as well as convenience clients. Existing users
+remain local unless they authorize upload; raw and empty captures never auto-upload.
+Network failures preserve local evidence and support explicit same-key recovery.
+Read/observe scopes include workspace write/delete, not paid evaluation. See
+[browser login](browser-login.md) for expiry, account binding and revocation.
+
+## 0.7.4
 
 This optional patch adds opt-in local experiment progress and explicit recovery
 without changing existing no-checkpoint calls or automatic child keys. Completed

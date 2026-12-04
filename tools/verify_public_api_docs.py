@@ -39,6 +39,40 @@ class PublicApi:
 
 CAPTURE_TRAJECTORY_APIS = (
     PublicApi(
+        "login",
+        "src/kuma/login.py",
+        "login",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
+        "logout",
+        "src/kuma/login.py",
+        "logout",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
+        "set_auto_upload",
+        "src/kuma/login.py",
+        "set_auto_upload",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
+        "upload_capture",
+        "src/kuma/_capture_upload.py",
+        "upload_capture",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
+        "OpenAI.capture",
+        "src/kuma/openai.py",
+        "_CaptureClient.capture",
+        check_signature_values=True,
+    ),
+    PublicApi(
         "capture_to_atif",
         "src/kuma/capture_atif.py",
         "capture_to_atif",
@@ -671,6 +705,11 @@ def _validate_capture_trajectory_inventory() -> list[str]:
     """Keep public definitions in these new surfaces from silently escaping the guard."""
     registered = {(api.source, api.qualified_name) for api in CAPTURE_TRAJECTORY_APIS}
     expected = {
+        ("src/kuma/login.py", "login"),
+        ("src/kuma/login.py", "logout"),
+        ("src/kuma/login.py", "set_auto_upload"),
+        ("src/kuma/_capture_upload.py", "upload_capture"),
+        ("src/kuma/openai.py", "_CaptureClient.capture"),
         ("src/kuma/observation.py", "ObservationSession.bind"),
         ("src/kuma/client.py", "KumaClient.trajectory"),
         ("src/kuma/capture_store.py", "list_captures"),

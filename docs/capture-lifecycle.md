@@ -112,7 +112,10 @@ python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --output review.json
 
 The key needs `sdk:observe` and `judge:run`. No DeepSeek, OpenRouter or storage
 credential is required. Agent runtime model/tool credentials are independent.
-Ordinary capture/list/export never upload or invoke Judge. Explicit `judge` uploads
+Local list/export never upload. Ordinary capture stays local unless an explicitly
+approved [browser login profile](browser-login.md) enables automatic redacted upload;
+auto_upload=False disables it per scope. Raw captures never auto-upload. No capture
+automatically invokes Judge. Explicit `judge` uploads
 the saved observation and bound task, then invokes the existing fixed-fee service.
 Only a completed validated review settles the configured Judge fee. It never
 regenerates Cases or reruns your Agent.

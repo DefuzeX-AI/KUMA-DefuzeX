@@ -407,6 +407,7 @@ class TrajectoryClient:
         case_id: str | None = None,
         tags: list[str] | None = None,
         redact_sensitive: bool = True,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Explicitly import a prepared submission with declared version/case/tags; never evaluates it.
 
@@ -418,6 +419,8 @@ class TrajectoryClient:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
+            idempotency_key: Optional stable8..200 ASCII request key for unchanged import replay;
+                None retains the existing generated-key behavior. Does not start Judge.
         Returns:
             Owned trace document receipt; unchanged content reuses its content identity.
         Raises:
@@ -473,6 +476,7 @@ class TrajectoryClient:
                 "tags": labels,
             },
             redact_sensitive=redact_sensitive,
+            idempotency_key=idempotency_key,
         )
 
     @privacy_operation(REMOTE_WARNING)
