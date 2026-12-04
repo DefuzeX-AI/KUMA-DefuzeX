@@ -705,7 +705,54 @@ class BrowserUploadTests(unittest.TestCase):
         return 200, {"schema_version": "kuma.trajectory_workspace.v1", "result": result}
 
     def test_login_local_reuse_and_logout_over_real_http(self):
-        result = self.auth.login(open_browser=False)
+        # Hosted Windows may differ from developer machines. Keep the real
+        # protection checks; disclose only fixed stages and identity equality.
+        permissions = importlib.import_module("kuma._login_permissions")
+        directories = importlib.import_module("kuma.repository._case_file_directory")
+        diagnostics = {}
+
+        def tracked(stage, function):
+            def invoke(*args, **kwargs):
+                try:
+                    return function(*args, **kwargs)
+                except (OSError, ValueError, RuntimeError):
+                    diagnostics["failed_stage"] = stage
+                    if stage == "check_private" and os.name == "nt":
+                        try:
+                            owner, current, entries = permissions._windows_security(
+                                args[0]
+                            )
+                            diagnostics["owner_equals_current"] = owner == current
+                            diagnostics["security_read_succeeded"] = True
+                            diagnostics["other_principal_write"] = any(
+                                kind == 0
+                                and bool(
+                                    mask & (0x10000000 | 0x40000000 | 0xD0000 | 0x156)
+                                )
+                                and sid not in {current, "S-1-5-18", "S-1-3-4"}
+                                for kind, mask, sid in entries
+                            )
+                        except (OSError, ValueError, RuntimeError):
+                            diagnostics["security_read_succeeded"] = False
+                    raise
+
+            return invoke
+
+        with ExitStack() as checks:
+            for module, name in (
+                (self.storage, "_windows_private"),
+                (self.storage, "check_private"),
+                (directories, "_windows_pin"),
+            ):
+                checks.enter_context(
+                    patch.object(module, name, tracked(name, getattr(module, name)))
+                )
+            try:
+                result = self.auth.login(open_browser=False)
+            except Exception:
+                raise AssertionError(
+                    "Synthetic login failed: " + json.dumps(diagnostics)
+                ) from None
         self.assertEqual(result["account_id"], "123")
         self.assertEqual(self.auth.login(open_browser=False), result)
         self.assertEqual(len(self.calls), 3)
