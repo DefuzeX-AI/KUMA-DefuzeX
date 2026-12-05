@@ -7,10 +7,17 @@ credentials, inspect the environment, access the network, or create files.
 from ._capture_upload import upload_capture
 from ._version import __version__
 from .api import configure, create_run
-from .capture import CaptureSession, capture, export_capture, judge_capture
+from .capture import (
+    CaptureSession,
+    active_capture,
+    capture,
+    export_capture,
+    judge_capture,
+)
 from .capture_atif import capture_to_atif
 from .capture_store import list_captures
 from .client import DEFAULT_BASE_URL, KumaClient
+from .instrument import instrument
 from .contracts import (
     CaptureComponent,
     CaptureStatus,
@@ -129,6 +136,7 @@ __all__ = [
     "ToolCapability",
     "ValidationError",
     "__version__",
+    "active_capture",
     "capture",
     "capture_to_atif",
     "check_for_updates",
@@ -136,6 +144,7 @@ __all__ = [
     "configure",
     "create_run",
     "export_capture",
+    "instrument",
     "judge_capture",
     "list_captures",
     "list_requests",

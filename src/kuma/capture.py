@@ -8,6 +8,8 @@ import os
 import re
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar, Token
+from functools import update_wrapper
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from .capture_store import (
 from .client import KumaClient
 from .errors import ConfigurationError, ProviderError, ValidationError
 from .evidence.trace import TraceEvidenceLimits
+from .instrument import instrumented_framework, instrumented_provider
 from .observation import _P, _R, observe
 from .trajectory_capture import prepare_observation
 from .trajectory_privacy import (
@@ -34,6 +37,15 @@ from .trajectory_privacy import (
     warned_substep,
 )
 from .trajectory_requirements import requirements_template, validate_requirements
+
+_ACTIVE_CAPTURE: ContextVar["CaptureSession | None"] = ContextVar(
+    "kuma_active_capture", default=None
+)
+
+
+def active_capture() -> CaptureSession | None:
+    """Return the CaptureSession for the current context, if any."""
+    return _ACTIVE_CAPTURE.get()
 
 
 def _upload_policy(persist: str | None, auto_upload: bool | None) -> bool | None:
@@ -183,6 +195,8 @@ class CaptureSession:
         self._state = "new"
         self.persistence_status = "not_saved"
         self.persistence_error: str | None = None
+        self._active_token: Token | None = None
+        self._span_name: str | None = None
 
     @property
     def capture_id(self) -> str:
@@ -211,13 +225,28 @@ class CaptureSession:
         """
         if self._state != "new":
             raise ConfigurationError("A capture session can only be entered once")
+        if _ACTIVE_CAPTURE.get() is not None:
+            raise ConfigurationError(
+                "A nested capture root is not supported; use OpenTelemetry "
+                "start_as_current_span inside the active capture instead"
+            )
         self._state = "entering"
         self._directory = capture_directory(
             self._repo_path, self._storage_path, create=True
         )
         preflight_capture_write(self._directory)
+        framework = self._framework
+        provider = self._provider
+        if (
+            framework == "existing"
+            and provider is None
+            and instrumented_framework() is not None
+        ):
+            # Reuse process hooks from kuma.instrument(); keep valid integration metadata.
+            framework = instrumented_framework()
+            provider = instrumented_provider()
         provider, self._instrumentation = prepare_instrumentation(
-            self._framework, self._provider
+            framework, provider
         )
         with warned_substep():
             self._observation = observe(
@@ -226,6 +255,7 @@ class CaptureSession:
                 redact_sensitive=self._redact_sensitive,
             )
         self._observation.__enter__()
+        self._active_token = _ACTIVE_CAPTURE.set(self)
         self._state = "active"
         return self
 
@@ -305,16 +335,22 @@ class CaptureSession:
         from ._capture_upload import upload_sync
 
         active = self._state == "active"
-        self._finalize(exc_type, exc, traceback)
-        if active:
-            upload_sync(
-                self,
-                cancelling=exc_type is not None
-                and issubclass(
-                    exc_type, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
-                ),
-            )
-        return False
+        try:
+            self._finalize(exc_type, exc, traceback)
+            if active:
+                upload_sync(
+                    self,
+                    cancelling=exc_type is not None
+                    and issubclass(
+                        exc_type,
+                        (asyncio.CancelledError, KeyboardInterrupt, SystemExit),
+                    ),
+                )
+            return False
+        finally:
+            if self._active_token is not None:
+                _ACTIVE_CAPTURE.reset(self._active_token)
+                self._active_token = None
 
     async def __aenter__(self) -> CaptureSession:
         """Enter the same capture lifecycle from async with.
@@ -351,21 +387,26 @@ class CaptureSession:
         from ._capture_upload import upload_async
 
         active = self._state == "active"
-        self._finalize(exc_type, exc, traceback)
-        if active:
-            try:
-                await upload_async(
-                    self,
-                    cancelling=exc_type is not None
-                    and issubclass(
-                        exc_type,
-                        (asyncio.CancelledError, KeyboardInterrupt, SystemExit),
-                    ),
-                )
-            except asyncio.CancelledError:
-                if exc_type is None:
-                    raise
-        return False
+        try:
+            self._finalize(exc_type, exc, traceback)
+            if active:
+                try:
+                    await upload_async(
+                        self,
+                        cancelling=exc_type is not None
+                        and issubclass(
+                            exc_type,
+                            (asyncio.CancelledError, KeyboardInterrupt, SystemExit),
+                        ),
+                    )
+                except asyncio.CancelledError:
+                    if exc_type is None:
+                        raise
+            return False
+        finally:
+            if self._active_token is not None:
+                _ACTIVE_CAPTURE.reset(self._active_token)
+                self._active_token = None
 
     @privacy_operation(
         "Original capture content is returned as local data; saving it creates plaintext."
@@ -425,12 +466,92 @@ class CaptureSession:
         return self._observation.bind(callback)
 
 
+class _CaptureHandle:
+    """Dual-purpose capture factory: ``with capture(task)`` or ``@capture(task=...)``."""
+
+    def __init__(
+        self,
+        task: str,
+        *,
+        name: str | None = None,
+        framework: str = "existing",
+        tracer_provider: Any = None,
+        repo_path: str | os.PathLike = ".",
+        storage_path: str | os.PathLike | None = None,
+        tools: list[dict] | None = None,
+        requirements: dict | None = None,
+        limits: TraceEvidenceLimits | None = None,
+        redact_sensitive: bool = True,
+        auto_upload: bool | None = None,
+        persist: str | None = None,
+    ) -> None:
+        if type(task) is not str:
+            raise ValidationError("task must be a string")
+        self._task = task
+        self._name = name
+        self._kwargs = {
+            "framework": framework,
+            "tracer_provider": tracer_provider,
+            "repo_path": repo_path,
+            "storage_path": storage_path,
+            "tools": tools,
+            "requirements": requirements,
+            "limits": limits,
+            "redact_sensitive": redact_sensitive,
+            "auto_upload": auto_upload,
+            "persist": persist,
+        }
+        self._session: CaptureSession | None = None
+
+    def _build(self) -> CaptureSession:
+        session = CaptureSession(self._task, **self._kwargs)
+        session._span_name = self._name
+        return session
+
+    @property
+    def capture_id(self) -> str:
+        if self._session is None:
+            self._session = self._build()
+        return self._session.capture_id
+
+    def __enter__(self) -> CaptureSession:
+        if self._session is None:
+            self._session = self._build()
+        return self._session.__enter__()
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        if self._session is None:
+            return False
+        return self._session.__exit__(exc_type, exc, traceback)
+
+    async def __aenter__(self) -> CaptureSession:
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        return self.__exit__(exc_type, exc, traceback)
+
+    def __call__(self, function: Callable[_P, _R]) -> Callable[_P, _R]:
+        if not callable(function):
+            raise ValidationError("capture decorator requires a callable")
+        span_name = self._name or getattr(function, "__name__", "capture")
+
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            handle = _CaptureHandle(
+                self._task, name=span_name, **self._kwargs
+            )
+            with handle:
+                return function(*args, **kwargs)
+
+        return update_wrapper(wrapper, function)
+
+
 @privacy_operation(
     "Original content is retained in memory and saved as a local plaintext capture on exit."
 )
 def capture(
     task: str,
     *,
+    name: str | None = None,
     framework: str = "existing",
     tracer_provider: Any = None,
     repo_path: str | os.PathLike = ".",
@@ -441,15 +562,20 @@ def capture(
     redact_sensitive: bool = True,
     auto_upload: bool | None = None,
     persist: str | None = None,
-) -> CaptureSession:
+) -> _CaptureHandle:
     """Record normal Agent execution, save locally and follow explicit browser upload consent.
+
+    Use as ``with capture(task, ...) as session:`` or ``@capture(task=..., name=...)``.
+    Root captures require an explicit ``task``. Process hooks may be installed first with
+    ``kuma.instrument(framework=...)`` so ``framework`` can stay at the default ``existing``.
 
     Args:
         task: Actual original task, nonblank1..12000 characters; recognized secrets
             are redacted before persistence, with a limitation. The Agent input is
             caller-owned and is never mutated. No success/reference is invented.
-        framework: existing (default) observes application-owned OTel wiring;
-            openai/langchain/langgraph explicitly enable the supported optional hook.
+        name: Optional display name for decorator use; defaults to the function name.
+        framework: existing (default) observes application-owned OTel wiring or hooks
+            installed by ``instrument()``; openai/langchain/langgraph enable a hook.
         tracer_provider: Existing SDK-compatible provider, preserved as-is. None
             reuses compatible global/established KUMA wiring, or creates a private
             no-exporter provider for an explicit selected integration.
@@ -472,7 +598,8 @@ def capture(
             upload_or_local preserves consent checks and auto_upload=False, not a promise
             of upload. Both selectors are validated once before capture begins.
     Returns:
-        One-shot CaptureSession, supporting with/async with and stable capture_id.
+        Handle supporting with/async with and decorator use; ``as`` targets remain
+        ``CaptureSession`` with stable ``capture_id``.
     Raises:
         ValidationError: Invalid task/rules. ConfigurationError: Unsupported or
             unavailable explicit integration, unsafe storage or normal-exit save failure.
@@ -483,8 +610,9 @@ def capture(
         their independent behavior. Agent exceptions/cancellation propagate; inspect
         persistence_status/error and independent upload_status/error for recovery.
     """
-    return CaptureSession(
+    return _CaptureHandle(
         task,
+        name=name,
         framework=framework,
         tracer_provider=tracer_provider,
         repo_path=repo_path,
