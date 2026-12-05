@@ -65,7 +65,7 @@ one task from timestamps or mix unrelated concurrent tasks into the same scope.
 Context-propagated child tasks belong to their enclosing task; bind synchronous
 worker callbacks with `session.bind` and join them before exit.
 
-The existing OpenInference hook is process-wide; KUMA's observation is local to
+The GenAI OpenAI instrumentor hook is process-wide; KUMA's observation is local to
 the execution context. Calls from both native and wrapped OpenAI clients in that
 scope are eligible. Wrapping a client does not create another collector. An
 already active `kuma.capture` or `observe` can be used instead of this helper.

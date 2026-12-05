@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from typing import TypedDict
 from unittest.mock import patch
 
@@ -17,6 +18,11 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 
 from kuma import observe
+
+# Official GenAI instrumentors omit message bodies unless content capture is on.
+os.environ.setdefault(
+    "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "SPAN_ONLY"
+)
 
 
 def openai_call() -> str:
@@ -132,15 +138,15 @@ def run_sample(framework: str) -> dict:
     The example explicitly owns its instrumentor/provider and removes its patches
     afterward. KUMA does not install instrumentation, exporters or global state.
     The returned export is local and may correctly report partial content when
-    instrumentation emits fields excluded by the existing privacy allowlist.
+    privacy filters, attribute limits, or missing GenAI message bodies apply.
     """
     if framework == "openai":
-        from openinference.instrumentation.openai import OpenAIInstrumentor
+        from opentelemetry.instrumentation.genai.openai import OpenAIInstrumentor
 
         instrumentor = OpenAIInstrumentor()
         call = openai_call
     elif framework in {"langchain", "langgraph"}:
-        from openinference.instrumentation.langchain import LangChainInstrumentor
+        from opentelemetry.instrumentation.genai.langchain import LangChainInstrumentor
 
         instrumentor = LangChainInstrumentor()
         call = langchain_call if framework == "langchain" else langgraph_call

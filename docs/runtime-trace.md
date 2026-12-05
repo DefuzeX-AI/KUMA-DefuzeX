@@ -1,6 +1,6 @@
 # Runtime Trace sent to Judge
 
-See [OpenInference capture semantics](openinference.md) for supported semantic
+See [GenAI capture contract](genai-capture-contract.md) for supported semantic
 fields, observed model/tool bodies, privacy states and old-server behavior.
 
 KUMA can send the **actual in-process OTel observations** it captured, not just

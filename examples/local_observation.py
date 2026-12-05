@@ -15,14 +15,14 @@ def main() -> None:
         tracer.start_as_current_span(
             "add",
             attributes={
-                "openinference.span.kind": "TOOL",
-                "tool.name": "add",
-                "input.value": '{"a":2,"b":3}',
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "add",
+                "gen_ai.tool.call.arguments": {"a": 2, "b": 3},
             },
         ) as span,
     ):
         result = 2 + 3
-        span.set_attribute("output.value", str(result))
+        span.set_attribute("gen_ai.tool.call.result", result)
     print(session.render_text())
     assert session.export()["spans"][0]["attributes"]["gen_ai.tool.call.result"] == 5
     # Optional explicit persistence; choose a NEW filename in an existing root:

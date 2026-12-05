@@ -24,9 +24,9 @@ owns its local TracerProvider; KUMA does neither automatically.
 
 | Framework | Real execution | Only external model boundary replaced | Verified normalized capture |
 | --- | --- | --- | --- |
-| OpenAI | Official Python client request construction, response parsing, OpenInference OpenAI instrumentor | HTTP mock returns one deterministic Chat Completions response; placeholder key never leaves process | 1 model span; model name, input/output, usage 6/1/7 tokens |
-| LangChain | RunnableLambda -> real `@tool` addition -> real chat-model callback stack; LangChain instrumentor | Framework `FakeListChatModel` returns `5` | 3 spans: workflow/tool/model; tool args `{a:2,b:3}` and result `5` |
-| LangGraph | Compiled two-node StateGraph, actual tool, callback nesting and final state | Same framework fake chat model | 5 spans: graph/two nodes/tool/model, retained parent relationships |
+| OpenAI | Official Python client request construction, response parsing, GenAI OpenAI instrumentor | HTTP mock returns one deterministic Chat Completions response; placeholder key never leaves process | 1 model span; model name, usage; messages when content capture is enabled |
+| LangChain | RunnableLambda -> real `@tool` addition -> real chat-model callback stack; GenAI LangChain instrumentor | Framework `FakeListChatModel` returns `5` | workflow/tool/model GenAI spans; tool args/result when emitted |
+| LangGraph | Compiled two-node StateGraph, actual tool, callback nesting and final state | Same framework fake chat model | Graph/node/tool/model GenAI spans with retained parents (topology may differ from older OI runs) |
 
 No handcrafted OTel spans stand in for framework instrumentation. The model
 fixtures are deterministic tests, not claims of model quality or live-provider
@@ -45,9 +45,9 @@ Verified on **2026-09-19**.
 - Python 3.13.7 on Windows in this author run.
 - OpenAI 3.16.2 with its `httpx2` 2.13.0 client (not interchangeable with the
   separately pinned `httpx` 0.28.1 used by other dependencies).
-- LangChain Core 1.6.3; LangGraph 1.2.11.
-- OpenInference OpenAI 0.1.60; LangChain 0.1.76; shared instrumentation 0.1.65;
-  semantic conventions 0.1.38.
+- LangChain Core 1.6.3; LangGraph 1.2.11; `langchain` distribution for instrumentor checks.
+- Official GenAI instrumentors `…-genai-openai` / `…-genai-langchain` 1.3b0 and
+  `opentelemetry-util-genai` 1.3b0.
 - OpenTelemetry API/SDK 1.44.0.
 
 These optional dependencies are not added to base KUMA. This is one verified
@@ -56,13 +56,14 @@ Changing versions requires rerunning the focused matrix.
 
 ## Understand completeness and privacy
 
-All three captures currently report `partial`, with
-`trace_attribute_filtered` / `trace_attribute_not_allowlisted`. Frameworks emit
-extra metadata outside KUMA's privacy allowlist; filtering is counted rather
-than silently discarded. All observed spans and parent topology remain retained
-in these examples, and the supported model/tool bodies are present. Complete
-topology does not imply complete content. Execution `completed` is distinct
-from evaluation `not_performed`; these commands do not produce a Judge verdict.
+Captures may report `partial` when privacy filters, attribute limits, or missing
+message content apply; reasons are counted rather than silently discarded.
+Official GenAI instrumentors need
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` for model bodies.
+All observed spans and parent topology remain retained when instrumentation
+emits them. Complete topology does not imply complete content. Execution
+`completed` is distinct from evaluation `not_performed`; these commands do not
+produce a Judge verdict.
 
 Local recognized-secret redaction and bounded whole-field omission still apply.
 Instrumentation must actually record an input/output for it to be retained;

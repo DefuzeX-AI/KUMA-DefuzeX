@@ -88,10 +88,74 @@ print(recorded.capture_id)
 print(recorded.persistence_status)
 ```
 
+Or install process hooks once and decorate the entrypoint (`task` remains required):
+
+```python
+import kuma
+from kuma import capture
+
+kuma.instrument(framework="langgraph")
+
+@capture(task=task)
+def main():
+    return my_agent.invoke({"messages": [("user", task)]})
+
+answer = main()
+```
+
+`instrument()` only installs framework hooks; it does not create a capture archive.
+Existing OpenTelemetry `start_as_current_span` calls inside the capture window keep
+working when they use the same TracerProvider the capture is listening to.
+
 `my_agent` is your existing configured Agent. KUMA does not replace its model,
 tools, runtime or input. No Kuma credential is needed for this local phase. Set
 the original task at the start, before observing the outcome. Unknown tools remain
 unknown; KUMA does not invent tool rules, reference answers or task success.
+
+Capture retains observed span attributes under size bounds by default (including
+prompts, messages and tool bodies when instrumentation records them). You own
+accidental secrets in that retained data. Use [`mask_spans`](#mask-span-attributes)
+to delete or replace selected attributes before local save and upload.
+
+### Mask span attributes
+
+`mask_spans` is a Langfuse-style finalize hook: after observation export and
+before persistence, KUMA passes read-only mapped span snapshots to your callback.
+Return sparse patches (`delete_attributes` then `set_attributes`) for the spans
+you want to change. Topology (ids, parent, name, timing, status, resource) is not
+patchable. Local save, export and upload all see the already-patched observation.
+
+```python
+from kuma import capture, instrument
+from kuma.mask import MaskSpansParams, MaskSpansResult, SpanPatch
+
+instrument(framework="langgraph")
+
+def mask_sensitive(*, params: MaskSpansParams) -> MaskSpansResult | None:
+    patches = {}
+    for span_id, span in params.spans.items():
+        deletes = []
+        sets = {}
+        if "gen_ai.input.messages" in span.attributes:
+            deletes.append("gen_ai.input.messages")
+            sets["gen_ai.input.messages"] = "[redacted]"
+        if span.attributes.get("gen_ai.tool.name") == "charge_card":
+            deletes.append("gen_ai.tool.call.arguments")
+        if deletes or sets:
+            patches[span_id] = SpanPatch(
+                delete_attributes=tuple(deletes),
+                set_attributes=sets,
+            )
+    return MaskSpansResult(span_patches=patches) if patches else None
+
+with capture(task, framework="langgraph", mask_spans=mask_sensitive) as recorded:
+    answer = my_agent.invoke({"messages": [("user", task)]})
+```
+
+Return `None` to leave the batch unchanged. Hook exceptions fail capture finalize.
+Hosted `traces.import` may still reject some rich attribute payloads until Core /
+Backend acceptance catches up; local capture and Local preview remain the source
+of truth for full retention.
 
 After exit, use the printed `cap_...` ID in a separate process:
 
@@ -206,19 +270,15 @@ or the exported observation before Judge; zero retained spans are rejected local
 
 | Selection | Optional installation | Verified ordinary execution | Scope and gaps |
 | --- | --- | --- | --- |
-| `openai` | `[capture-openai]` | Official OpenAI Chat Completions client, real request/response parsing, OpenInference model span, input/output and usage | Synchronous Chat Completions only in this matrix. This is not OpenAI Agents SDK coverage; arbitrary Python tools outside instrumentation are unknown. Responses/streaming/async clients are not claimed. |
-| `langchain` | `[capture-langchain]` | Actual Runnable, `@tool` invocation, chat-model callback; model/tool arguments, result, status and parents | Supported ended OpenInference/OTel spans. Uninstrumented code is not reconstructed. |
-| `langgraph` | `[capture-langgraph]` | Compiled StateGraph, actual nodes/tool/model callbacks and parent relationships | Same LangChain OpenInference hook. Captures context-propagated calls; work detached into unpropagated contexts can be missing. |
+| `openai` | `[capture-openai]` | Official GenAI OpenAI instrumentor; Chat Completions / compatible clients with `gen_ai.*` spans | Synchronous paths verified in the matrix. Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` for message bodies. Not OpenAI Agents SDK coverage. |
+| `langchain` | `[capture-langchain]` | Official GenAI LangChain instrumentor; Runnable / `@tool` / chat-model callbacks | Ended GenAI OTel spans only. Uninstrumented code is not reconstructed. Requires the `langchain` distribution for instrumentor dependency checks. |
+| `langgraph` | `[capture-langgraph]` | Same GenAI LangChain instrumentor over compiled StateGraph | Captures context-propagated calls; work detached into unpropagated contexts can be missing. Node-level fidelity may differ from older OpenInference captures. |
 | `existing` (default) | Existing application-owned OTel SDK/instrumentation, or `[otel]` when setting up your own provider | Reuses compatible provider without installing framework hooks | An uninstrumented Agent produces zero capture, visibly failed; it is never represented as a complete tool/model trace. |
 
 The exact executed optional matrix is in
 [requirements-instrumentation.txt](../examples/requirements-instrumentation.txt).
-The 0.5.0 owner checks use Python 3.12 on Windows and the same pinned OpenAI3.16.2,
-LangChain Core1.6.3, LangGraph1.2.11, OpenInference0.1.60/0.1.76 and OTel1.44.0
-versions. Extras declare bounded dependency ranges; this matrix does not certify
-every combination in those ranges. Follow the pinned matrix for reproduction.
-Instrumentation configuration and privacy hiding remain governed by the
-[OpenInference configuration contract](https://github.com/Arize-ai/openinference/blob/main/spec/configuration.md).
+Follow that pin set for reproduction. Attribute admission follows the
+[GenAI capture contract](genai-capture-contract.md) (snapshot S0).
 
 Explicit selected modes install a process-wide hook once, without setting a global
 provider, installing an exporter or replacing sampling. A compatible existing
@@ -228,7 +288,7 @@ down their provider. Rebinding a KUMA-owned hook to a different provider is refu
 App-owned hooks remain untouched; `external_binding_unverified` records that KUMA
 cannot independently infer their provider binding. Supply the actual provider or
 use `existing` mode with it. Zero spans are still visibly failed.
-Duplicate-hook detection covers the selected OpenInference instrumentor, not every
+Duplicate-hook detection covers the selected GenAI instrumentor, not every
 third-party vendor. If a different vendor already instruments the framework, choose
 `existing` with that provider instead of opting into a second instrumentation hook.
 
@@ -353,8 +413,8 @@ that an Agent avoided tools or succeeded. Review the recorded scope and gaps.
 KUMA 0.7.0 adds a per-operation raw-content option. This minor-version feature
 requires a deliberate upgrade; it does not automatically install or interrupt an
 Agent. The default remains protected: recognized sensitive values are redacted,
-preserving safe structure and recorded gaps. To retain bounded, allowlisted original
-values, opt out **before capture starts**:
+preserving safe structure and recorded gaps. To retain original values without
+recognized-secret redaction, opt out **before capture starts**:
 
 ```python
 from kuma import capture, judge_capture
@@ -409,29 +469,14 @@ model/tool bodies expose `redacted` status and capture reasons, rather than
 pretending their original content was fully preserved. This does not change the
 privacy policy of ordinary Case/Run Evidence.
 
-For the supported KUMA-managed LangChain integration, callback `run_type` from
-the exact same run/span supplies operation identity when native
-`gen_ai.operation.name` is absent. `llm`, `tool`, and `chain` map to `chat`,
-`execute_tool`, and `invoke_workflow`. Span names and model tool proposals never
-establish model/tool execution. Existing native identity, including unknown
-values, wins; external instrumentation is not patched or rebound.
+Operation identity comes from native `gen_ai.operation.name` on ended spans.
+Span names and model tool proposals never establish model/tool execution.
+Missing model bodies retain `trace_model_content_not_recorded` unless content
+capture is enabled (see [GenAI capture contract](genai-capture-contract.md)).
 
-Optional span `operation_source` has exactly `source="langchain_callback"`,
-`run_type` (`llm|tool|chain|retriever|unknown`) and `openinference_kind`
-(`LLM|TOOL|CHAIN|AGENT|RETRIEVER|unknown`). It preserves the original vendor kind;
-the ended vendor span and user exporters remain unchanged. Conflicts and unknown
-types are visible as `trace_operation_type_conflict` and
-`trace_operation_type_unknown`. Unknown/retriever callbacks cannot promote a
-span to model/tool. Missing model bodies retain `trace_model_content_not_recorded`.
-These are client observation claims, not server-certified execution. Historical
-objects without this optional field remain valid.
-
-If KUMA installs a hook but cannot attach its source callback, capture setup fails
-with a configuration error. Retrying repairs or rejects that same owned hook;
-it is not relabeled as externally configured success. If an owned callback later
-cannot resolve its span identity, the capture window reports an unknown-type gap
-without inventing per-span provenance. Original callback results and exceptions
-still propagate, and callback-local context is always reset.
+Legacy observations may still carry optional `operation_source` from older
+OpenInference-era captures; new GenAI wiring does not emit it. Historical
+objects without that field remain valid.
 
 ## Reproduce without a paid model
 

@@ -43,8 +43,8 @@ Replace `my_agent.run` with your actual Agent call. `observe` does not install a
 provider, auto-instrument frameworks, configure exporters or change sampling.
 Without compatible instrumentation, the Agent still runs and the report says
 `capture_status="failed"` with `trace_capture_failed`. Empty capture is **unknown**,
-not proof that no tools were used. Supported OpenInference mappings are described
-in [OpenInference capture](openinference.md); this is not a claim that all Agent
+not proof that no tools were used. Supported GenAI fields are described
+in [GenAI capture contract](genai-capture-contract.md); this is not a claim that all Agent
 frameworks or every instrumentation version are supported.
 
 ## Arguments and results

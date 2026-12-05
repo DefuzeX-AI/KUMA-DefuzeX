@@ -1,4 +1,4 @@
-"""Explicit optional OpenInference wiring; never replace or remove user instrumentation."""
+"""Explicit optional GenAI instrumentation; never replace or remove user wiring."""
 
 from __future__ import annotations
 
@@ -12,18 +12,15 @@ _LOCK = threading.RLock()
 _OWNED: dict[str, tuple[Any, Any]] = {}
 _SUPPORTED = {"existing", "openai", "langchain", "langgraph"}
 
-
-def _prepare_owned_source(key: str, instrumentor: Any) -> None:
-    """Attach or retry provenance only for an installed KUMA-owned LangChain hook.
-
-    The caller caches ownership before this fallible boundary. Attachment is
-    idempotent; failure propagates to the stable configuration error and never
-    converts the owned hook to external success. Other integrations are untouched.
-    """
-    if key == "langchain":
-        from .capture_source import attach_langchain_source
-
-        attach_langchain_source(instrumentor)
+# Official OpenTelemetry GenAI instrumentors (snapshot S0).
+_MODULES = {
+    "openai": "opentelemetry.instrumentation.genai.openai",
+    "langchain": "opentelemetry.instrumentation.genai.langchain",
+}
+_CLASS = {
+    "openai": "OpenAIInstrumentor",
+    "langchain": "LangChainInstrumentor",
+}
 
 
 def validate_framework(framework: str) -> None:
@@ -37,11 +34,12 @@ def validate_framework(framework: str) -> None:
 def prepare_instrumentation(
     framework: str, provider: Any
 ) -> tuple[Any, dict[str, str]]:
-    """Wire one selected optional integration at most once per process.
+    """Wire one selected optional GenAI integration at most once per process.
 
     Args:
-        framework: existing preserves all application wiring; openai selects Chat
-            Completions, langchain/langgraph share the OpenInference LangChain hook.
+        framework: existing preserves all application wiring; openai selects the
+            official GenAI OpenAI instrumentor; langchain/langgraph share the
+            official GenAI LangChain instrumentor (LangGraph via callbacks).
         provider: Caller provider to preserve, or None to reuse a compatible global
             provider. With no such provider, selected integration gets a private SDK
             provider with default sampling and no exporter; it is never made global.
@@ -64,16 +62,12 @@ def prepare_instrumentation(
     key = "langchain" if framework == "langgraph" else framework
     try:
         with _LOCK:
-            module = importlib.import_module(f"openinference.instrumentation.{key}")
-            instrumentor = getattr(
-                module,
-                "OpenAIInstrumentor" if key == "openai" else "LangChainInstrumentor",
-            )()
+            module = importlib.import_module(_MODULES[key])
+            instrumentor = getattr(module, _CLASS[key])()
             owned = _OWNED.get(key)
             if instrumentor.is_instrumented_by_opentelemetry and owned is not None:
                 if provider is not None and provider is not owned[0]:
                     raise ValueError("different provider")
-                _prepare_owned_source(key, instrumentor)
                 return owned[0], {"framework": framework, "status": "kuma_reused"}
             from opentelemetry.trace import get_tracer_provider
 
@@ -93,14 +87,13 @@ def prepare_instrumentation(
             instrumentor.instrument(tracer_provider=chosen)
             if not instrumentor.is_instrumented_by_opentelemetry:
                 raise ValueError("instrumentation not installed")
-            # Own the installed hook even if source attachment fails. A retry
-            # must repair/reject our hook, never relabel it as external success.
             _OWNED[key] = (chosen, instrumentor)
-            _prepare_owned_source(key, instrumentor)
             return chosen, {"framework": framework, "status": "kuma_enabled"}
     except Exception:
         pass  # Translate outside the handler so native dependency errors are not chained.
     raise ConfigurationError(
         "Capture integration unavailable. Install its capture extra and use a compatible "
-        "provider; reuse an existing hook/provider instead of rebinding it."
+        "provider; reuse an existing hook/provider instead of rebinding it. "
+        "Official GenAI instrumentors require content capture env for message bodies "
+        "(see docs/genai-capture-contract.md)."
     )

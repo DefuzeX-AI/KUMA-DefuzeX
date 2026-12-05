@@ -90,7 +90,11 @@ def _messages(value: Any) -> list[dict] | None:
 
 
 def _indexed(value: dict) -> list[dict] | None:
-    """Read the bounded OpenInference indexed result spelling retained by KUMA."""
+    """Read historical indexed llm.output_messages.* shapes if still present.
+
+    New GenAI captures use ``gen_ai.output.messages`` via ``_messages``. This
+    path exists only so older retained values can still render into ATIF.
+    """
     import re
 
     messages: dict[int, dict] = {}

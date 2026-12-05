@@ -75,13 +75,15 @@ def _identifier(value: Any, width: int) -> bool:
 
 
 def _attributes(value: Any, *, resource: bool = False, tool: bool = False) -> None:
-    """Check the existing allowlist and safe values; tool JSON has its own bound."""
+    """Check safe values under size bounds; resource keys stay publicly allowlisted."""
     from .runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES
-    from .trace_mapping import attribute_key_allowed
+    from .trace_mapping import _is_body_attribute_key, attribute_key_allowed
 
     _require(isinstance(value, Mapping))
     for key, child in value.items():
-        _require(isinstance(key, str) and attribute_key_allowed(key, resource=resource))
+        _require(isinstance(key, str) and 1 <= len(key) <= 256)
+        if resource:
+            _require(attribute_key_allowed(key, resource=True))
         if key in TOOL_CONTENT_KEYS:
             _require(tool and not resource)
             plain = _plain_json(child)
@@ -93,8 +95,25 @@ def _attributes(value: Any, *, resource: bool = False, tool: bool = False) -> No
                 allow_nan=False,
             ).encode("utf-8")
             _require(len(encoded) <= RUNTIME_AGENT_OUTPUT_MAX_BYTES)
+        elif isinstance(child, Mapping):
+            _require(not resource and _is_body_attribute_key(key))
+            plain = _plain_json(child)
+            encoded = json.dumps(
+                plain,
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+            _require(len(encoded) <= RUNTIME_AGENT_OUTPUT_MAX_BYTES)
         else:
-            _require(not isinstance(child, Mapping))
+            if isinstance(child, str):
+                limit = (
+                    RUNTIME_AGENT_OUTPUT_MAX_BYTES
+                    if _is_body_attribute_key(key)
+                    else 16_384
+                )
+                _require(len(child.encode("utf-8", "surrogatepass")) <= limit)
             if key in TOOL_METADATA_KEYS:
                 _require(tool and isinstance(child, str))
 
