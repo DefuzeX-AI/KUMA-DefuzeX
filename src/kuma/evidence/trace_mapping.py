@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..repository.privacy import scan_sensitive_text
+from .runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES
 from .trace_model_content import MODEL_OPERATIONS, map_model_content, model_source_keys
 from .trace_semantics import observed_operation, semantic_key
 from .trace_tool_content import (
@@ -43,30 +44,29 @@ _ALLOWED_RESOURCE_ATTRIBUTES = frozenset(
         "telemetry.sdk.version",
     }
 )
-_PRIVATE_ATTRIBUTE_TERMS = (
-    "api_key",
-    "authorization",
-    "completion",
-    "content",
-    "cookie",
-    "credential",
-    "file.body",
-    "file.content",
-    "log.body",
-    "private_rubric",
-    "prompt",
-    "source",
-    "secret",
-    "system_prompt",
-    "token",
-)
-_PRIVATE_ATTRIBUTE_PATTERNS = tuple(
-    tuple(term.replace(".", "_").split("_")) for term in _PRIVATE_ATTRIBUTE_TERMS
-)
 _ATTRIBUTE_ITERATION_ERROR = object()
 _MAX_ATTRIBUTE_KEY_LENGTH = 256
 _AGENT_OUTPUT_OPERATIONS = frozenset({"invoke_agent", "invoke_workflow"})
 _GEN_AI_OUTPUT_MESSAGES = "gen_ai.output.messages"
+_BODY_ATTRIBUTE_KEYS = frozenset(
+    {
+        "input",
+        "input.value",
+        "output",
+        "output.value",
+        "metadata",
+        "gen_ai.completion",
+        "gen_ai.input.messages",
+        "gen_ai.output.messages",
+        "gen_ai.prompt",
+    }
+)
+_BODY_ATTRIBUTE_PREFIXES = (
+    "gen_ai.completion.",
+    "gen_ai.prompt.",
+    "llm.input_messages.",
+    "llm.output_messages.",
+)
 
 
 class SpanMappingError(ValueError):
@@ -180,7 +180,11 @@ def _safe_value_with_drops(
 
 
 def attribute_key_allowed(key: str, *, resource: bool = False) -> bool:
-    """Allow only public resource metadata and bounded ``gen_ai`` metrics."""
+    """Allow public resource metadata and the official/runtime ``gen_ai`` wire set.
+
+    Capture mapping no longer uses this as a hard drop for span attributes;
+    Runtime Evidence and Official public-wire validation still do.
+    """
     if resource:
         return key in _ALLOWED_RESOURCE_ATTRIBUTES
     return (
@@ -189,6 +193,15 @@ def attribute_key_allowed(key: str, *, resource: bool = False) -> bool:
         or key in TOOL_CONTENT_KEYS
         or key.startswith(_ALLOWED_GEN_AI_PREFIXES)
     )
+
+
+def _is_body_attribute_key(key: str) -> bool:
+    """Return whether an attribute key carries prompt/tool/message body content."""
+    if key in _BODY_ATTRIBUTE_KEYS or key in TOOL_CONTENT_KEYS:
+        return True
+    if key.startswith(_BODY_ATTRIBUTE_PREFIXES):
+        return True
+    return ".message.content" in key
 
 
 def _safe_attributes(
@@ -200,12 +213,13 @@ def _safe_attributes(
     managed_keys: set[str] | None = None,
     redact_sensitive: bool = True,
 ) -> tuple[dict[str, Any], int, bool, set[str]]:
-    """Filter all observed attributes before bounding retained allowlisted values.
+    """Normalize observed attributes under size and secret-scan bounds.
 
-    ``max_attributes`` limits retained public values, not the first mapping
-    entries supplied by an instrumentation library. Every observed exclusion is
-    counted and receives either an allowlist, privacy-filter, limit, or invalid
-    reason without retaining its key or value.
+    ``max_attributes`` limits retained values, not the first mapping entries
+    supplied by an instrumentation library. Resource attributes still use the
+    public resource allowlist. Span attributes are retained by default; every
+    observed exclusion is counted with a stable privacy-filter, limit, or
+    invalid reason without retaining its key or value.
 
     Args:
         redact_sensitive: Strict bool, default True. False explicitly retains original
@@ -267,8 +281,8 @@ def _semantic_items(
 
     The main mapper applies all limits and privacy rules after projection.
     Model body keys are owned by their bounded normalizer. Native keys win;
-    contradictory/duplicate aliases are not hidden, but rejected by the existing
-    allowlist with a stable reason. Iterator errors retain their safe sentinel.
+    contradictory/duplicate aliases are not hidden and remain subject to size
+    accounting. Iterator errors retain their safe sentinel.
     """
     for item in _attribute_items(attributes):
         if item is _ATTRIBUTE_ITERATION_ERROR:
@@ -328,14 +342,10 @@ def _safe_attribute(
     key = _normalized_attribute_key(raw_key)
     if key is None:
         return None, None, True, 1, {"trace_attribute_invalid"}
-    if not attribute_key_allowed(key, resource=resource):
-        reason = (
-            "trace_attribute_filtered"
-            if _private_attribute_key(key)
-            else "trace_attribute_not_allowlisted"
-        )
-        return None, None, False, 1, {reason}
+    if resource and not attribute_key_allowed(key, resource=True):
+        return None, None, False, 1, {"trace_attribute_not_allowlisted"}
     if key in TOOL_METADATA_KEYS and tool_content_status is None:
+        # Tool identity fields only attach to execute_tool spans.
         return None, None, False, 1, {"trace_attribute_not_allowlisted"}
     if key in TOOL_CONTENT_KEYS:
         return _safe_tool_attribute(
@@ -349,9 +359,14 @@ def _safe_attribute(
         return None, None, True, 1, {"trace_attribute_limit"}
     if key in TOOL_METADATA_KEYS and not isinstance(raw_value, str):
         return None, None, False, 1, {"trace_attribute_invalid"}
+    text_limit = (
+        RUNTIME_AGENT_OUTPUT_MAX_BYTES
+        if _is_body_attribute_key(key)
+        else limits.max_text_length
+    )
     try:
         value, value_truncated, value_dropped, value_reasons = _safe_value_with_drops(
-            raw_value, limits.max_text_length, redact_sensitive=redact_sensitive
+            raw_value, text_limit, redact_sensitive=redact_sensitive
         )
     except Exception:
         value, value_truncated, value_dropped, value_reasons = (
@@ -382,8 +397,9 @@ def _safe_tool_attribute(
 ) -> tuple[str | None, Any, bool, int, set[str]]:
     """Retain one whole tool body and update explicit field omission status.
 
-    The allowlist boundary supplies known body keys. No truncation or execution
-    inference occurs; attribute-count exhaustion is also recorded separately.
+    Known tool body keys are retained only on execute_tool spans. No truncation
+    or execution inference occurs; attribute-count exhaustion is recorded
+    separately.
 
     Args:
         redact_sensitive: Strict bool, default True. False explicitly retains original
@@ -416,7 +432,7 @@ def _normalized_attribute_key(raw_key: Any) -> str | None:
 
     ``max_text_length`` governs user-controlled values and display names, not
     OTel schema keys. Keys use a fixed internal bound so a small value limit
-    cannot turn an allowlisted field into an apparent arbitrary key.
+    cannot turn a standard field name into an apparent arbitrary key.
     """
     if not isinstance(raw_key, str):
         return None
@@ -424,26 +440,6 @@ def _normalized_attribute_key(raw_key: Any) -> str | None:
     if not key or len(key) > _MAX_ATTRIBUTE_KEY_LENGTH:
         return None
     return key
-
-
-def _private_attribute_key(key: str) -> bool:
-    """Classify explicit sensitive key segments without substring false positives.
-
-    Attribute retention is still controlled solely by the strict allowlist. This
-    helper only chooses the public discard reason: complete key segments such as
-    ``token`` remain privacy-filtered, while benign names such as ``max_tokens``
-    are reported as ordinary allowlist exclusions.
-    """
-    segments = tuple(
-        segment
-        for segment in key.casefold().replace(".", "_").replace("-", "_").split("_")
-        if segment
-    )
-    return any(
-        segments[index : index + len(pattern)] == pattern
-        for pattern in _PRIVATE_ATTRIBUTE_PATTERNS
-        for index in range(len(segments) - len(pattern) + 1)
-    )
 
 
 def _map_events(

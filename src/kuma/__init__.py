@@ -57,6 +57,13 @@ from .exceptions import (
     KumaTimeoutError,
 )
 from .login import login, logout, set_auto_upload
+from .mask import (
+    MaskSpansParams,
+    MaskSpansResult,
+    SpanPatch,
+    SpanSnapshot,
+    mask_spans,
+)
 from .observation import ObservationSession, observe
 from .repository.strategy_groups import (
     STRATEGY_GROUP_CATALOG_SCHEMA_VERSION,
@@ -151,6 +158,11 @@ __all__ = [
     "load_agent_capabilities",
     "login",
     "logout",
+    "MaskSpansParams",
+    "MaskSpansResult",
+    "SpanPatch",
+    "SpanSnapshot",
+    "mask_spans",
     "observe",
     "resume_request",
     "save_agent_capabilities",

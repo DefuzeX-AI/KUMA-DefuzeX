@@ -55,6 +55,7 @@ _CAPTURE_REASONS = frozenset(
         "trace_link_invalid",
         "trace_link_limit",
         "trace_link_duplicate",
+        "trace_mask_applied",
         "trace_model_content_not_recorded",
         "trace_model_content_sensitive",
         "trace_model_content_size_limit",
@@ -100,12 +101,13 @@ class TraceEvidenceLimits:
     Args:
         max_spans: Maximum retained ended spans for one active step before
             deterministic topology-aware sampling drops records.
-        max_attributes: Maximum safe allowlisted attributes inspected/retained
-            per span or resource projection.
+        max_attributes: Maximum attributes inspected/retained per span or
+            resource projection.
         max_events_per_span: Maximum OTel events retained per span.
-        max_text_length: Maximum characters retained for each allowlisted name or
-            metadata value before truncation. Tool arguments/results instead
-            use the 4 MiB canonical JSON bound and are never cut into fragments.
+        max_text_length: Maximum characters retained for each metadata name or
+            value before truncation. Prompt/tool/message body attributes and
+            tool arguments/results instead use the 4 MiB canonical JSON bound
+            and are never cut into fragments.
         max_total_bytes: Maximum UTF-8 bytes of complete Trace Evidence envelopes
             committed across one Run, including envelope and reason overhead.
         max_log_records: Maximum normalized OTel log records retained per step.
@@ -125,14 +127,16 @@ class TraceEvidenceLimits:
         aggregate serialized Run budget without mutable shared state.
 
     Security/Privacy:
-        Larger limits increase capacity only. They do not expand the OTel
-        allowlist. Only supported observed tool/model body fields use the
-        separate redacted JSON boundary; arbitrary prompts, secrets and raw log
-        text remain excluded. Server support is negotiated before body upload.
+        Larger limits increase capacity only. Capture retains observed span
+        attributes by default under these bounds; use ``capture(..., mask_spans=...)``
+        to delete or replace attributes at finalize. Resource attributes still
+        use a public allowlist. Recognized secret scanning may still redact text
+        when ``redact_sensitive`` is True. Server support is negotiated before
+        body upload.
     """
 
     max_spans: int = 200
-    max_attributes: int = 32
+    max_attributes: int = 128
     max_events_per_span: int = 20
     max_text_length: int = 256
     max_total_bytes: int = 8 * 1024 * 1024

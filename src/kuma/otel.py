@@ -361,9 +361,10 @@ def configure_trace_evidence(
         It performs no network export and starts no OTLP receiver.
 
     Security/Privacy:
-        KUMA keeps only allowlisted bounded metadata/hashes. Raw prompts,
-        completions, log bodies, tool arguments, source, and credentials are not
-        retained by default. ``allow_sensitive`` cannot bypass this allowlist.
+        Capture retains observed span attributes under size bounds; use
+        ``capture(..., mask_spans=...)`` to delete or replace attributes at
+        finalize. Recognized secret scanning may still redact text when enabled.
+        Resource metadata remains bounded.
     """
 
     provider = tracer_provider or trace.get_tracer_provider()

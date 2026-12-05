@@ -140,6 +140,7 @@ class CaptureSession:
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
         persist: str | None = None,
+        mask_spans: Any = None,
     ) -> None:
         """Construct a one-shot local capture; prefer the capture() factory.
 
@@ -161,6 +162,9 @@ class CaptureSession:
                 KUMA_CAPTURE_PERSIST accepts the same two strings. Either local value
                 disables automatic upload even with auto_upload=True; upload_or_local
                 retains consent checks and cannot override auto_upload=False or raw policy.
+            mask_spans: Optional finalize hook ``(params=MaskSpansParams) -> MaskSpansResult|None``
+                that sparsely deletes/replaces span attributes before local save and upload.
+                ``None`` leaves mapped attributes unchanged. Hook failures fail finalize.
         Returns:
             Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
         Raises:
@@ -174,11 +178,14 @@ class CaptureSession:
         validate_framework(framework)
         if auto_upload is not None and type(auto_upload) is not bool:
             raise ValidationError("auto_upload must be a boolean or None")
+        if mask_spans is not None and not callable(mask_spans):
+            raise ValidationError("mask_spans must be callable or None")
         self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
         self.uploaded_trace_id: str | None = None
         self._redact_sensitive = redact_sensitive
+        self._mask_spans = mask_spans
         self._requirements = _profile(
             task, tools, requirements, redact_sensitive=redact_sensitive
         )
@@ -197,6 +204,7 @@ class CaptureSession:
         self.persistence_error: str | None = None
         self._active_token: Token | None = None
         self._span_name: str | None = None
+        self._tracer_provider: Any = None
 
     @property
     def capture_id(self) -> str:
@@ -248,6 +256,7 @@ class CaptureSession:
         provider, self._instrumentation = prepare_instrumentation(
             framework, provider
         )
+        self._tracer_provider = provider
         with warned_substep():
             self._observation = observe(
                 tracer_provider=provider,
@@ -286,6 +295,10 @@ class CaptureSession:
                 observation = self._observation.export(
                     redact_sensitive=self._redact_sensitive
                 )
+            if self._mask_spans is not None:
+                from .mask import run_mask_spans
+
+                observation = run_mask_spans(observation, self._mask_spans)
             self._document = {
                 "schema_version": "kuma.capture.v1",
                 "capture_id": self.capture_id,
@@ -459,7 +472,8 @@ class CaptureSession:
             threads, manage proxy/server lifecycle or persist until capture exit.
         Security/Privacy:
             No implicit ownership of unrelated threads and no upload. Existing
-            observation allowlists and redaction remain unchanged.
+            observation size bounds, secret scanning and ``mask_spans`` remain
+            unchanged.
         """
         if self._state != "active":
             raise ConfigurationError("Bind a callable inside an active capture")
@@ -484,6 +498,7 @@ class _CaptureHandle:
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
         persist: str | None = None,
+        mask_spans: Any = None,
     ) -> None:
         if type(task) is not str:
             raise ValidationError("task must be a string")
@@ -500,6 +515,7 @@ class _CaptureHandle:
             "redact_sensitive": redact_sensitive,
             "auto_upload": auto_upload,
             "persist": persist,
+            "mask_spans": mask_spans,
         }
         self._session: CaptureSession | None = None
 
@@ -562,6 +578,7 @@ def capture(
     redact_sensitive: bool = True,
     auto_upload: bool | None = None,
     persist: str | None = None,
+    mask_spans: Any = None,
 ) -> _CaptureHandle:
     """Record normal Agent execution, save locally and follow explicit browser upload consent.
 
@@ -597,6 +614,11 @@ def capture(
             the same strings; either local value is a hard automatic-upload veto.
             upload_or_local preserves consent checks and auto_upload=False, not a promise
             of upload. Both selectors are validated once before capture begins.
+        mask_spans: Optional finalize hook matching Langfuse-style attribute masking.
+            Receives read-only mapped span snapshots and returns sparse
+            ``MaskSpansResult`` patches (delete/set attributes). Runs after observation
+            export and before local save/upload so all consumers see the same result.
+            ``None`` keeps mapped attributes as captured.
     Returns:
         Handle supporting with/async with and decorator use; ``as`` targets remain
         ``CaptureSession`` with stable ``capture_id``.
@@ -623,6 +645,7 @@ def capture(
         redact_sensitive=redact_sensitive,
         auto_upload=auto_upload,
         persist=persist,
+        mask_spans=mask_spans,
     )
 
 

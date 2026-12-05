@@ -112,6 +112,51 @@ tools, runtime or input. No Kuma credential is needed for this local phase. Set
 the original task at the start, before observing the outcome. Unknown tools remain
 unknown; KUMA does not invent tool rules, reference answers or task success.
 
+Capture retains observed span attributes under size bounds by default (including
+prompts, messages and tool bodies when instrumentation records them). You own
+accidental secrets in that retained data. Use [`mask_spans`](#mask-span-attributes)
+to delete or replace selected attributes before local save and upload.
+
+### Mask span attributes
+
+`mask_spans` is a Langfuse-style finalize hook: after observation export and
+before persistence, KUMA passes read-only mapped span snapshots to your callback.
+Return sparse patches (`delete_attributes` then `set_attributes`) for the spans
+you want to change. Topology (ids, parent, name, timing, status, resource) is not
+patchable. Local save, export and upload all see the already-patched observation.
+
+```python
+from kuma import capture, instrument
+from kuma.mask import MaskSpansParams, MaskSpansResult, SpanPatch
+
+instrument(framework="langgraph")
+
+def mask_sensitive(*, params: MaskSpansParams) -> MaskSpansResult | None:
+    patches = {}
+    for span_id, span in params.spans.items():
+        deletes = []
+        sets = {}
+        if "input.value" in span.attributes:
+            deletes.append("input.value")
+            sets["input.value"] = "[redacted]"
+        if span.attributes.get("gen_ai.tool.name") == "charge_card":
+            deletes.append("gen_ai.tool.call.arguments")
+        if deletes or sets:
+            patches[span_id] = SpanPatch(
+                delete_attributes=tuple(deletes),
+                set_attributes=sets,
+            )
+    return MaskSpansResult(span_patches=patches) if patches else None
+
+with capture(task, framework="langgraph", mask_spans=mask_sensitive) as recorded:
+    answer = my_agent.invoke({"messages": [("user", task)]})
+```
+
+Return `None` to leave the batch unchanged. Hook exceptions fail capture finalize.
+Hosted `traces.import` may still reject some rich attribute payloads until Core /
+Backend acceptance catches up; local capture and Local preview remain the source
+of truth for full retention.
+
 After exit, use the printed `cap_...` ID in a separate process:
 
 ```sh
@@ -372,8 +417,8 @@ that an Agent avoided tools or succeeded. Review the recorded scope and gaps.
 KUMA 0.7.0 adds a per-operation raw-content option. This minor-version feature
 requires a deliberate upgrade; it does not automatically install or interrupt an
 Agent. The default remains protected: recognized sensitive values are redacted,
-preserving safe structure and recorded gaps. To retain bounded, allowlisted original
-values, opt out **before capture starts**:
+preserving safe structure and recorded gaps. To retain original values without
+recognized-secret redaction, opt out **before capture starts**:
 
 ```python
 from kuma import capture, judge_capture

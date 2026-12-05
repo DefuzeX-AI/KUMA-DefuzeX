@@ -514,9 +514,11 @@ installed.
 
 **Raises and side effects:** invalid Providers or limits raise
 `ConfigurationError`. Registration mutates the selected Provider; call once for
-an explicitly managed Provider. Only bounded allowlisted data is retained;
-recognized model/tool bodies use separate redacted projections. This does not
-allow arbitrary source/log bodies, credentials or private Rubrics. See
+an explicitly managed Provider. Capture retains observed span attributes under
+size bounds by default; use [`mask_spans`](capture-lifecycle.md#mask-span-attributes)
+to delete or replace attributes at capture finalize. Resource attributes still
+use a public allowlist. Recognized model/tool bodies use separate redacted
+projections when ``redact_sensitive`` is True. See
 [OpenInference capture](openinference.md) for the exact body contract.
 
 <!-- api-parameters:TraceEvidenceLimits:start -->
@@ -524,9 +526,9 @@ allow arbitrary source/log bodies, credentials or private Rubrics. See
 | Argument | Type | Required/default | What happens when the limit is reached |
 | --- | --- | --- | --- |
 | `max_spans` | positive `int` | `200` | After this many ended spans have been retained for a Run, additional spans are dropped and the Evidence reports the drop instead of growing memory without bound. |
-| `max_attributes` | positive `int` | `32` | Keeps at most this many safe, allowlisted attributes on each span; additional attributes are dropped and counted. Sensitive attributes remain rejected regardless of this number. |
+| `max_attributes` | positive `int` | `128` | Keeps at most this many attributes on each span; additional attributes are dropped and counted. |
 | `max_events_per_span` | positive `int` | `20` | Keeps at most this many safe OTel events on each span; later events are dropped and reported. |
-| `max_text_length` | positive `int` | `256` characters | Bounds retained metadata strings. Tool arguments/results use a separate 4 MiB canonical JSON limit and are omitted whole, never truncated. See [Runtime Trace](runtime-trace.md). |
+| `max_text_length` | positive `int` | `256` characters | Bounds retained metadata strings. Prompt/tool/message body attributes and tool arguments/results use a separate 4 MiB canonical JSON limit and are never truncated into fragments. See [Runtime Trace](runtime-trace.md). |
 | `max_total_bytes` | positive `int` | `8388608` bytes (8 MiB) | Caps the compact JSON size of all committed Trace envelopes in one Run. Run-managed captures reserve an equal share for each remaining Case step so early steps cannot consume the entire budget; unused bytes remain available to later steps. KUMA deterministically drops excess Trace data and reports the loss; the value must still fit the smallest valid envelope. |
 | `max_log_records` | positive `int` | `200` | Keeps at most this many normalized OTel log records per step; excess records are dropped and reported. |
 | `max_log_bytes` | positive `int` | `128000` bytes | Caps structured OTel log artifacts committed across one Run; raw log bodies are not retained. |
@@ -538,7 +540,8 @@ large enough for the required envelope.
 
 **Postconditions:** the immutable limits make capture drop or truncate excess
 Trace data with an explicit reason instead of exceeding the configured bounds.
-Increasing a limit never broadens the privacy allowlist.
+Increasing a limit increases capacity only; use ``mask_spans`` for intentional
+attribute delete/replace.
 
 ## Public result contracts
 
