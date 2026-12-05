@@ -88,6 +88,25 @@ print(recorded.capture_id)
 print(recorded.persistence_status)
 ```
 
+Or install process hooks once and decorate the entrypoint (`task` remains required):
+
+```python
+import kuma
+from kuma import capture
+
+kuma.instrument(framework="langgraph")
+
+@capture(task=task)
+def main():
+    return my_agent.invoke({"messages": [("user", task)]})
+
+answer = main()
+```
+
+`instrument()` only installs framework hooks; it does not create a capture archive.
+Existing OpenTelemetry `start_as_current_span` calls inside the capture window keep
+working when they use the same TracerProvider the capture is listening to.
+
 `my_agent` is your existing configured Agent. KUMA does not replace its model,
 tools, runtime or input. No Kuma credential is needed for this local phase. Set
 the original task at the start, before observing the outcome. Unknown tools remain
