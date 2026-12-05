@@ -67,23 +67,22 @@ class PersistPolicyTests(unittest.TestCase):
 
 
 class ModelContentBoundaryTests(unittest.TestCase):
-    def test_indexed_metadata_is_not_a_body(self):
+    def test_only_native_genai_messages_are_bodies(self):
         from kuma.evidence.trace_model_content import map_model_content
 
-        content, _, reasons = map_model_content(
-            {"llm.output_messages.0.message.role": "assistant"}
-        )
-        self.assertEqual(content["output"], {"status": "not_recorded"})
-        self.assertIn("trace_model_content_not_recorded", reasons)
         for attributes in (
+            {"llm.output_messages.0.message.role": "assistant"},
             {"output.value": "null"},
-            {"gen_ai.output.messages": ""},
             {"llm.output_messages.0.message.contents.0.message_content.text": ""},
             {"llm.output_messages.0.tool_call.function.name": "lookup"},
         ):
             with self.subTest(attributes=attributes):
-                content, _, _ = map_model_content(attributes)
-                self.assertEqual(content["output"]["status"], "present")
+                content, _, reasons = map_model_content(attributes)
+                self.assertEqual(content["output"], {"status": "not_recorded"})
+                self.assertIn("trace_model_content_not_recorded", reasons)
+        content, _, _ = map_model_content({"gen_ai.output.messages": ""})
+        self.assertEqual(content["output"]["status"], "present")
+        self.assertEqual(content["output"]["value"], "")
 
 
 class CaptureBoundaryTests(unittest.TestCase):
@@ -116,8 +115,8 @@ class CaptureBoundaryTests(unittest.TestCase):
                     "model",
                     attributes={
                         "gen_ai.operation.name": "chat",
-                        "input.value": '"synthetic@example.invalid"',
-                        "output.value": '"done"',
+                        "gen_ai.input.messages": '"synthetic@example.invalid"',
+                        "gen_ai.output.messages": '"done"',
                     },
                 ),
             ):

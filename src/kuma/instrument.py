@@ -44,7 +44,7 @@ def instrument(
         framework: ``openai`` / ``langchain`` / ``langgraph``, or ``True``/``None``
             to read ``KUMA_CAPTURE_FRAMEWORK`` when ``KUMA_INSTRUMENT=1``.
             Pass ``False`` to clear KUMA's process instrument bookkeeping
-            (OpenInference hooks are not uninstalled).
+            (GenAI hooks are not uninstalled).
         tracer_provider: Optional provider preserved for the selected integration.
     Returns:
         Safe status dict with ``framework`` and ``status`` keys when enabling;

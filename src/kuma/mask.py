@@ -70,9 +70,9 @@ def _effective_attributes(span: Mapping[str, Any]) -> dict[str, AttributeValue]:
     """Attributes plus model_content bodies projected for mask decisions.
 
     KUMA moves chat/completion bodies into ``model_content`` and omits those
-    source keys from span attributes. Project them back as ``input.value`` /
-    ``output.value`` (when absent) so hooks can delete/replace them like raw
-    OTel attributes in Langfuse ``mask_otel_spans``.
+    source keys from span attributes. Project them back as
+    ``gen_ai.input.messages`` / ``gen_ai.output.messages`` (when absent) so
+    hooks can delete/replace them like raw OTel GenAI attributes.
     """
     attributes = {
         key: copy.deepcopy(value)
@@ -81,7 +81,10 @@ def _effective_attributes(span: Mapping[str, Any]) -> dict[str, AttributeValue]:
     }
     content = span.get("model_content")
     if isinstance(content, Mapping):
-        for direction, key in (("input", "input.value"), ("output", "output.value")):
+        for direction, key in (
+            ("input", "gen_ai.input.messages"),
+            ("output", "gen_ai.output.messages"),
+        ):
             field = content.get(direction)
             if (
                 isinstance(field, Mapping)
@@ -171,8 +174,8 @@ def _sync_model_content(
     if not isinstance(content, dict):
         return reasons
     directions = {
-        "input": ("input.value", "gen_ai.input.messages"),
-        "output": ("output.value", "gen_ai.output.messages"),
+        "input": ("gen_ai.input.messages",),
+        "output": ("gen_ai.output.messages",),
     }
     for direction, sources in directions.items():
         field = content.get(direction)

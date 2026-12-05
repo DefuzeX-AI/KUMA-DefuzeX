@@ -543,14 +543,16 @@ run = create_run(
 )
 ```
 
-Span counts, attributes, events, text and total Run bytes are bounded. Ordinary
-attributes use a restrictive allowlist; recognized model/tool bodies have separate
-bounded redacted projections, not unrestricted prompt/log collection. Credentials
-and private evaluation content are not admitted. Explicit submit(output) remains
-the portable fallback; omission requires supported Agent/Workflow final output.
-Native OTel logs retain safe metadata/hashes; explicit file logs retain their
-separate Submission contract. The optional `[otlp]` extra provides a local
-Trace receiver with per-Input export leases. See [OpenInference](openinference.md) and
+Span counts, attributes, events, text and total Run bytes are bounded. Span
+attributes are retained by default under size/privacy bounds; resource
+attributes still use a public allowlist. Recognized GenAI model/tool bodies have
+separate bounded redacted projections, not unrestricted prompt/log collection.
+Credentials and private evaluation content are not admitted. Explicit
+submit(output) remains the portable fallback; omission requires supported
+Agent/Workflow final output. Native OTel logs retain safe metadata/hashes;
+explicit file logs retain their separate Submission contract. The optional
+`[otlp]` extra provides a local Trace receiver with per-Input export leases. See
+[GenAI capture contract](genai-capture-contract.md) and
 [explicit cloud observations](cloud-observations.md).
 
 ## Docker and runtime security

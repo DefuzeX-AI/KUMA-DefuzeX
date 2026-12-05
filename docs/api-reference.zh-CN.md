@@ -513,7 +513,7 @@ size bounds by default; use ``mask_spans`` to delete or replace attributes at
 capture finalize.
 recognized model/tool bodies use separate redacted projections. This does not
 allow arbitrary source/log bodies, credentials or private Rubrics. See
-[OpenInference capture](openinference.md) for the exact body contract.
+[GenAI capture contract](genai-capture-contract.md) for the exact body contract.
 
 <!-- api-parameters:TraceEvidenceLimits:start -->
 
@@ -1415,7 +1415,7 @@ entry also checks optional integration/storage. Original Agent exceptions and
 cancellation take priority over persistence failures. Export only after exit.
 
 Import/constructor/no-scope calls do not create KUMA capture files or upload.
-Entry explicitly enables/reuses the existing process-wide OpenInference hook;
+Entry explicitly enables/reuses the existing process-wide GenAI instrumentor hook;
 recording is context-local, **not filtered to this client**. Native and wrapped
 clients in the same scope are recorded once per observed invocation. Existing
 external hooks/exporters and the global provider are not replaced or uninstalled;

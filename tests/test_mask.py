@@ -63,7 +63,7 @@ class ApplySpanPatchesTests(unittest.TestCase):
                 "1" * 16,
                 attributes={
                     "gen_ai.operation.name": "chat",
-                    "input.value": "secret-prompt",
+                    "gen_ai.input.messages": "secret-prompt",
                     "gen_ai.request.model": "demo-model",
                 },
             )
@@ -72,14 +72,13 @@ class ApplySpanPatchesTests(unittest.TestCase):
         def hook(*, params: MaskSpansParams) -> MaskSpansResult:
             span_id = next(iter(params.spans))
             snap = params.spans[span_id]
-            self.assertEqual(snap.attributes["input.value"], "secret-prompt")
-            # Snapshots are read-only views.
+            self.assertEqual(snap.attributes["gen_ai.input.messages"], "secret-prompt")
             with self.assertRaises(TypeError):
-                snap.attributes["input.value"] = "mutated"  # type: ignore[index]
+                snap.attributes["gen_ai.input.messages"] = "mutated"  # type: ignore[index]
             return MaskSpansResult(
                 span_patches={
                     span_id: SpanPatch(
-                        delete_attributes=("input.value",),
+                        delete_attributes=("gen_ai.input.messages",),
                         set_attributes={"custom.redacted": True},
                     )
                 }
@@ -87,26 +86,28 @@ class ApplySpanPatchesTests(unittest.TestCase):
 
         folded = run_mask_spans(observation, hook)
         attrs = folded["spans"][0]["attributes"]
-        self.assertNotIn("input.value", attrs)
+        self.assertNotIn("gen_ai.input.messages", attrs)
         self.assertEqual(attrs["gen_ai.request.model"], "demo-model")
         self.assertTrue(attrs["custom.redacted"])
         self.assertIn("trace_mask_applied", folded["reasons"])
 
     def test_set_wins_over_delete_for_same_key(self) -> None:
         observation = _observation(
-            _span("2" * 16, attributes={"input.value": "before"})
+            _span("2" * 16, attributes={"gen_ai.input.messages": "before"})
         )
         result = MaskSpansResult(
             span_patches={
                 "2"
                 * 16: SpanPatch(
-                    delete_attributes=("input.value",),
-                    set_attributes={"input.value": "[redacted]"},
+                    delete_attributes=("gen_ai.input.messages",),
+                    set_attributes={"gen_ai.input.messages": "[redacted]"},
                 )
             }
         )
         folded = apply_span_patches(observation, result)
-        self.assertEqual(folded["spans"][0]["attributes"]["input.value"], "[redacted]")
+        self.assertEqual(
+            folded["spans"][0]["attributes"]["gen_ai.input.messages"], "[redacted]"
+        )
 
     def test_unknown_span_id_raises(self) -> None:
         observation = _observation(_span("3" * 16, attributes={"a": "1"}))
@@ -140,10 +141,10 @@ class CaptureMaskSpansTests(unittest.TestCase):
         def hook(*, params: MaskSpansParams) -> MaskSpansResult | None:
             patches = {}
             for span_id, span in params.spans.items():
-                if "input.value" in span.attributes:
+                if "gen_ai.input.messages" in span.attributes:
                     patches[span_id] = SpanPatch(
-                        delete_attributes=("input.value",),
-                        set_attributes={"input.value": "[redacted]"},
+                        delete_attributes=("gen_ai.input.messages",),
+                        set_attributes={"gen_ai.input.messages": "[redacted]"},
                     )
             return MaskSpansResult(span_patches=patches) if patches else None
 
@@ -163,7 +164,7 @@ class CaptureMaskSpansTests(unittest.TestCase):
                 mask_spans=hook,
             ) as session:
                 with tracer.start_as_current_span("chat") as span:
-                    span.set_attribute("input.value", "TOP-SECRET")
+                    span.set_attribute("gen_ai.input.messages", "TOP-SECRET")
                     span.set_attribute("gen_ai.operation.name", "chat")
                     span.set_attribute("gen_ai.request.model", "demo-model")
 
@@ -171,7 +172,7 @@ class CaptureMaskSpansTests(unittest.TestCase):
 
         self.assertEqual(session.persistence_status, "saved")
         chat = next(s for s in document["observation"]["spans"] if s["name"] == "chat")
-        self.assertEqual(chat["attributes"]["input.value"], "[redacted]")
+        self.assertEqual(chat["attributes"]["gen_ai.input.messages"], "[redacted]")
         self.assertEqual(chat["attributes"]["gen_ai.request.model"], "demo-model")
         self.assertIn("trace_mask_applied", document["observation"]["reasons"])
         self.assertEqual(
@@ -185,7 +186,7 @@ class RetainAttributesTests(unittest.TestCase):
         attributes, dropped, _truncated, reasons = _safe_attributes(
             {
                 "gen_ai.operation.name": "chat",
-                "input.value": "hello prompt",
+                "gen_ai.input.messages": "hello prompt",
                 "gen_ai.prompt": "system text",
                 "custom.marker": "keep-me",
             },
@@ -193,7 +194,7 @@ class RetainAttributesTests(unittest.TestCase):
         )
         self.assertEqual(dropped, 0)
         self.assertNotIn("trace_attribute_not_allowlisted", reasons)
-        self.assertEqual(attributes["input.value"], "hello prompt")
+        self.assertEqual(attributes["gen_ai.input.messages"], "hello prompt")
         self.assertEqual(attributes["gen_ai.prompt"], "system text")
         self.assertEqual(attributes["custom.marker"], "keep-me")
 

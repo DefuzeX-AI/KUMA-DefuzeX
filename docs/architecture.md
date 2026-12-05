@@ -426,13 +426,14 @@ output_invalid for explicit submission. An OTel error status alone does not
 invalidate an explicitly recorded final output; Trace retains that error status.
 
 trace_mapping.py is pure: standard IDs/time/kind/status/events/resource/scope
-are projected through a deny-by-default attribute allowlist. max_attributes
+are projected under size and privacy bounds. Span attributes are retained by
+default; resource attributes still use a public allowlist. max_attributes
 limits retained items after filtering. Every exclusion is counted with stable
-ordinary-filter versus sensitive-field reasons, not ambiguous substring guesses.
-Controlled model/usage/latency and service/OTel resource fields remain allowed.
-Recognized model/tool bodies use separate bounded, redacted content projections;
-they do not open arbitrary attribute/resource collection. Credentials, private
-evaluation data and unrecognized payloads are not admitted by allow_sensitive.
+privacy-filter, limit, or invalid reasons, not ambiguous substring guesses.
+GenAI operation identity and model/tool bodies follow the
+[GenAI capture contract](genai-capture-contract.md); recognized bodies use
+separate bounded, redacted content projections. Credentials and private
+evaluation data are not admitted by allow_sensitive.
 Span/attribute/event/text/full-envelope limits and any loss forbid complete
 status. Exporter/serialization/flush failures must not break Run.
 

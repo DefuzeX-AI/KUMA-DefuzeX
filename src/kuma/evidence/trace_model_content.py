@@ -1,8 +1,7 @@
-"""Bounded observed model bodies shared by gen_ai and OpenInference capture."""
+"""Bounded observed model bodies from native GenAI message attributes."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,93 +19,37 @@ MODEL_STATES = frozenset(
         "invalid",
     }
 )
-_MESSAGE = re.compile(
-    r"llm\.(input|output)_messages\.(0|[1-9][0-9]{0,2})\."
-    r"(message\.(?:role|content|name|tool_call_id|function_call_name|"
-    r"function_call_arguments_json|"
-    r"contents\.(0|[1-9][0-9]{0,2})\.message_content\.(?:text|type)|"
-    r"tool_calls\.(0|[1-9][0-9]{0,2})\.tool_call\."
-    r"(?:id|function\.name|function\.arguments))|"
-    r"tool_call\.(?:id|function\.name|function\.arguments))"
-)
 
 
 def model_source_keys(attributes: Mapping[str, Any]) -> set[str]:
-    """Identify bounded supported body keys without treating tool proposals as execution.
+    """Identify GenAI message body keys owned by model-content normalization.
 
     Args:
         attributes: Ended model-span attributes, already checked as a mapping.
     Returns:
-        Keys owned by model-content normalization, including indexed text and
-        function proposals from Responses/chat messages. Image URLs, encrypted
-        reasoning and unknown extensions remain exclusions; no URL is fetched.
+        Native ``gen_ai.input.messages`` / ``gen_ai.output.messages`` when present.
+        OpenInference ``input.value`` and indexed ``llm.*`` keys are not sources.
     Security/Privacy:
         Only key names are examined. No value coercion, network or tool calls.
     """
-    supported = {
-        key
-        for key in attributes
-        if type(key) is str
-        and (
-            key
-            in {
-                "input.value",
-                "output.value",
-                "gen_ai.input.messages",
-                "gen_ai.output.messages",
-            }
-            or _MESSAGE.fullmatch(key) is not None
-        )
-    }
-    selected = set()
+    selected: set[str] = set()
     for direction in ("input", "output"):
-        native, generic = f"gen_ai.{direction}.messages", f"{direction}.value"
-        if native in supported:
+        native = f"gen_ai.{direction}.messages"
+        if native in attributes:
             selected.add(native)
-        elif generic in supported:
-            selected.add(generic)
-        else:
-            selected.update(
-                key for key in supported if key.startswith(f"llm.{direction}_messages.")
-            )
     return selected
 
 
 def _source_value(attributes: Mapping[str, Any], direction: str) -> tuple[Any, str]:
-    """Select native, generic or indexed recorded content in deterministic order.
+    """Select native GenAI messages for one direction.
 
-    Missing means unknown, not an empty model response. Indexed role/name/call
-    identifiers alone are structural metadata, not a recorded body. An explicit
-    content field (including null or empty text) or function proposal is content.
-    Native/generic values remain authoritative, including explicit null/empty.
-    Indexed messages retain recorded indexes rather than inventing roles.
-    The finite graph/size/redaction boundary runs on the selected actual values.
+    Missing means unknown, not an empty model response. Explicit null/empty
+    values remain authoritative when the key is present.
     """
-    for key in (f"gen_ai.{direction}.messages", f"{direction}.value"):
-        if key in attributes:
-            return attributes[key], "present"
-    selected = {}
-    has_content = False
-    for key in model_source_keys(attributes):
-        match = _MESSAGE.fullmatch(key)
-        if match and match[1] == direction:
-            if any(
-                int(index) >= 128
-                for index in (match[2], match[4], match[5])
-                if index is not None
-            ):
-                return None, "size_limit"
-            selected[key] = attributes[key]
-            has_content |= match[3] in {
-                "message.content",
-                "message.function_call_name",
-                "message.function_call_arguments_json",
-            } or match[3].endswith((".text", ".function.name", ".function.arguments"))
-    return (
-        (dict(sorted(selected.items())), "present")
-        if has_content
-        else (None, "not_recorded")
-    )
+    key = f"gen_ai.{direction}.messages"
+    if key in attributes:
+        return attributes[key], "present"
+    return None, "not_recorded"
 
 
 def map_model_content(
@@ -125,8 +68,8 @@ def map_model_content(
         loss reasons. Values exist exactly for present/redacted states, including
         a recorded JSON null. Bodies are never truncated into misleading fragments.
     Preconditions:
-        The caller established a chat/text_completion operation from native or
-        OpenInference semantics; a span name alone cannot establish model use.
+        The caller established a chat/text_completion operation from native
+        ``gen_ai.operation.name``; a span name alone cannot establish model use.
     Postconditions:
         Each retained body is finite, detached, depth-bounded and at most 4 MiB
         canonical JSON. Existing whole-Trace, Run and request limits still apply.
@@ -189,7 +132,6 @@ def validate_model_content(value: Any, *, redact_sensitive: bool = True) -> None
                 and set(field) == ({"status", "value"} if retained else {"status"})
             )
             if retained:
-                # Do not parse an already normalized JSON string a second time.
                 from ..repository.privacy import scan_sensitive_json
                 from ..repository.tool_capabilities import _plain_json
                 from .runtime_contract import (

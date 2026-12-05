@@ -14,8 +14,9 @@ scope. No automatic Judge, gateway routing, client retry changes or
 Harbor dependency is added. Existing capture, privacy and ATIF APIs are reused;
 Agent identity remains an explicit declaration when deriving ATIF. Streaming
 early exit/cancellation can leave capture gaps, which remain visible. Existing
-OpenInference hooks are process-wide; capture recording is context-local, not
-restricted to the wrapped client. See [OpenAI capture](openai-capture.md).
+GenAI instrumentor hooks are process-wide; capture recording is context-local, not
+restricted to the wrapped client. Capture admission follows the
+[GenAI capture contract](genai-capture-contract.md). See [OpenAI capture](openai-capture.md).
 
 The cumulative candidate also adds explicit browser login with native-vault
 credential storage and consent-bound redacted upload after local capture save.

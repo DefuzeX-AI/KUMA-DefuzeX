@@ -27,6 +27,8 @@ _ALLOWED_GEN_AI_ATTRIBUTES = frozenset(
         "gen_ai.request.model",
         "gen_ai.response.model",
         "gen_ai.system",
+        "gen_ai.input.messages",
+        "gen_ai.output.messages",
     }
 )
 _ALLOWED_GEN_AI_PREFIXES = (
@@ -50,11 +52,6 @@ _AGENT_OUTPUT_OPERATIONS = frozenset({"invoke_agent", "invoke_workflow"})
 _GEN_AI_OUTPUT_MESSAGES = "gen_ai.output.messages"
 _BODY_ATTRIBUTE_KEYS = frozenset(
     {
-        "input",
-        "input.value",
-        "output",
-        "output.value",
-        "metadata",
         "gen_ai.completion",
         "gen_ai.input.messages",
         "gen_ai.output.messages",
@@ -64,8 +61,6 @@ _BODY_ATTRIBUTE_KEYS = frozenset(
 _BODY_ATTRIBUTE_PREFIXES = (
     "gen_ai.completion.",
     "gen_ai.prompt.",
-    "llm.input_messages.",
-    "llm.output_messages.",
 )
 
 
@@ -199,9 +194,7 @@ def _is_body_attribute_key(key: str) -> bool:
     """Return whether an attribute key carries prompt/tool/message body content."""
     if key in _BODY_ATTRIBUTE_KEYS or key in TOOL_CONTENT_KEYS:
         return True
-    if key.startswith(_BODY_ATTRIBUTE_PREFIXES):
-        return True
-    return ".message.content" in key
+    return key.startswith(_BODY_ATTRIBUTE_PREFIXES)
 
 
 def _safe_attributes(

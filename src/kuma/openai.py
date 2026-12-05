@@ -3,7 +3,7 @@
 Install kuma-defuzex[capture-openai]. Requests, streaming resources, exceptions,
 retries and client ownership remain upstream OpenAI behavior. Import/constructor
 does not install instrumentation; capture entry selects the existing optional
-OpenInference hook. This module is not a replacement for the entire openai API.
+GenAI OpenAI instrumentor hook. This module is not a replacement for the entire openai API.
 """
 
 from __future__ import annotations
