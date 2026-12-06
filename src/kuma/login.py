@@ -11,7 +11,7 @@ import warnings
 import webbrowser
 
 from . import _login_wire as wire
-from ._login_store import SERVICE, LoginStore, fingerprint, selected_key
+from ._login_store import PROFILE_V2, LoginStore, fingerprint, selected_key
 from .errors import ConfigurationError
 
 
@@ -24,15 +24,21 @@ def _fresh(pending: LoginStore, previous: dict | None, open_browser: bool) -> di
         .rstrip("=")
     )
     status, response = wire.request(
-        "start", {"code_challenge": challenge, "code_challenge_method": "S256"}
+        "start",
+        {
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "content_policy": wire.CONTENT_POLICY,
+        },
     )
     if status != 201:
         raise wire.invalid()
-    response = wire.start_result(response)
+    response = wire.start_result(response, wire.CONTENT_POLICY)
     grant = response["grant_id"]
     pending.put_secret(grant, {"verifier": verifier, "api_key": None})
     value = {
-        "schema_version": SERVICE,
+        "schema_version": PROFILE_V2,
+        "content_policy": wire.CONTENT_POLICY,
         "state": "pending",
         "grant_id": grant,
         "api_base_url": wire.API_BASE,
@@ -90,9 +96,16 @@ def _activate(pending: LoginStore, profile: dict) -> dict:
     if profile["state"] != "active":
         status, response = wire.request(
             "ack",
-            {"grant_id": profile["grant_id"], "code_verifier": secret["verifier"]},
+            {
+                "grant_id": profile["grant_id"],
+                "code_verifier": secret["verifier"],
+                **_policy_fields(profile),
+            },
         )
-        if status != 200 or response != {"status": "acknowledged"}:
+        if status != 200 or response != {
+            "status": "acknowledged",
+            **_policy_fields(profile),
+        }:
             raise wire.invalid()
         profile = pending.save(
             dict(profile, state="active", enabled=profile["auto_upload"]), profile
@@ -118,6 +131,15 @@ def _activate(pending: LoginStore, profile: dict) -> dict:
     return _public_status(profile, secret["api_key"])
 
 
+def _policy_fields(profile: dict) -> dict:
+    """Echo negotiated scope only for v2; never upgrade an old acknowledged grant."""
+    return (
+        {"content_policy": profile["content_policy"]}
+        if profile["schema_version"] == PROFILE_V2
+        else {}
+    )
+
+
 def _public_status(profile: dict, key: str) -> dict:
     """Return account/approved-consent metadata without exposing a stored credential."""
     shadowed = bool(
@@ -133,6 +155,7 @@ def _public_status(profile: dict, key: str) -> dict:
         "account_id": profile["account_id"],
         "api_base_url": wire.API_BASE,
         "auto_upload": profile["auto_upload"],
+        **_policy_fields(profile),
         "expires_at": profile["expires_at"],
         "shadowed": shadowed,
     }
@@ -197,12 +220,17 @@ def login(
         secret = pending.secret(profile["grant_id"])
         status, response = wire.request(
             "exchange",
-            {"grant_id": profile["grant_id"], "code_verifier": secret["verifier"]},
+            {
+                "grant_id": profile["grant_id"],
+                "code_verifier": secret["verifier"],
+                **_policy_fields(profile),
+            },
             timeout=min(15, max(0.001, deadline - time.monotonic())),
         )
         if status == 202:
             if (
-                response != {"status": "pending", "interval": 5}
+                response
+                != {"status": "pending", "interval": 5, **_policy_fields(profile)}
                 or type(response["interval"]) is not int
             ):
                 raise wire.invalid()
@@ -211,7 +239,9 @@ def login(
         if status != 200:
             raise wire.invalid()
         # An acknowledgment without locally retained delivery must never issue another key.
-        issued = wire.issued_result(response, profile["grant_id"])
+        issued = wire.issued_result(
+            response, profile["grant_id"], profile.get("content_policy")
+        )
         if wire.timestamp(issued["delivery_expires_at"]) <= time.time():
             raise ConfigurationError(
                 "Login delivery expired; authorize again explicitly",
@@ -247,7 +277,7 @@ def login(
 
 
 def set_auto_upload(enabled: bool) -> None:
-    """Locally disable or re-enable previously approved redacted upload consent.
+    """Locally disable or re-enable the profile's previously approved upload consent.
 
     Args:
         enabled: Strict bool; True cannot grant consent previously denied in the browser.

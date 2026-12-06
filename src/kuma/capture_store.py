@@ -22,9 +22,10 @@ from .storage import resolve_storage_path
 from .trajectory_capture import classify_observation
 from .trajectory_privacy import (
     LOCAL_WARNING,
+    capture_operation,
     checked_policy,
+    local_capture_policy,
     local_observation,
-    privacy_operation,
 )
 from .trajectory_requirements import validate_requirements
 
@@ -60,14 +61,15 @@ def encoded(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def validate_capture(value: Any, *, redact_sensitive: bool = True) -> dict:
+def validate_capture(value: Any, *, redact_sensitive: bool | None = None) -> dict:
     """Validate the persisted binding without inferring task success or restoring omitted data.
 
     Args:
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     """
-    checked_policy(redact_sensitive)
+    redact_sensitive = local_capture_policy(value, redact_sensitive)
     extra = (
         {"content_privacy"}
         if isinstance(value, dict) and "content_privacy" in value
@@ -92,7 +94,7 @@ def validate_capture(value: Any, *, redact_sensitive: bool = True) -> dict:
         or set(integration) != {"framework", "status"}
         or not isinstance(integration["framework"], str)
         or integration["framework"]
-        not in {"existing", "openai", "langchain", "langgraph"}
+        not in {"existing", "openai", "langchain", "langgraph", "anthropic"}
         or not isinstance(integration["status"], str)
         or integration["status"]
         not in {
@@ -170,13 +172,14 @@ def capture_directory(
 
 
 def save_capture(
-    directory: Path, document: dict, *, redact_sensitive: bool = True
+    directory: Path, document: dict, *, redact_sensitive: bool | None = None
 ) -> Path:
     """Atomically publish one closed validated capture without replacing previous data.
 
     Args:
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     """
     safe = validate_capture(document, redact_sensitive=redact_sensitive)
     return save_observation(
@@ -194,20 +197,23 @@ def _read(directory: Path, path: Path, maximum: int) -> bytes:
     raise ConfigurationError("Local capture file is unavailable")
 
 
+@capture_operation(LOCAL_WARNING)
 def load_capture(
     identifier: str,
     *,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
 ) -> tuple[dict, Path]:
     """Read exactly one bounded, no-follow local capture; no network, keys or writes.
 
     Args:
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     """
-    checked_policy(redact_sensitive)
+    if redact_sensitive is not None:
+        checked_policy(redact_sensitive)
     identifier = capture_id(identifier)
     directory = capture_directory(repo_path, storage_path)
     failed = False
@@ -226,13 +232,13 @@ def load_capture(
     return safe, directory
 
 
-@privacy_operation(LOCAL_WARNING)
+@capture_operation(LOCAL_WARNING)
 def list_captures(
     *,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
     limit: int = 20,
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
 ) -> list[dict]:
     """Read at most limit summaries, newest local file first; never emit task/body content.
 
@@ -240,9 +246,9 @@ def list_captures(
         repo_path: Existing original workspace path, default current directory; no scanning.
         storage_path: Original external parent or None for ~/.kuma-captures; must exist.
         limit: Integer 1..100, default 20; maximum summaries, not automatic pagination.
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; emits RawContentWarning first.
-            Existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
         List of metadata dicts sorted by file modification time then name, newest first.
         Each has capture_id, execution_status, capture_status, span_count, operation_counts

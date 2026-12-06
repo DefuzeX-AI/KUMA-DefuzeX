@@ -17,7 +17,9 @@ KUMA uses keyword-only arguments for its main APIs so call sites remain readable
 ## Normal execution capture (0.5.0)
 
 `capture(task, ...)` binds the original task before normal Agent execution and automatically
-persists redacted local evidence. `list_captures`, `export_capture` and `judge_capture` use
+persists local evidence after the caller's optional span mask and block exclusions.
+This source candidate's retention defaults and PR182 interface are not yet in
+official0.7.5; remote protected defaults remain separate. `list_captures`, `export_capture` and `judge_capture` use
 durable IDs, including installed `kuma captures` commands. No ATIF conversion or separate
 rules file is required for basic use. See [capture lifecycle](capture-lifecycle.md) for every
 parameter, integration/storage/exception contract, report recovery and CLI option.
@@ -524,7 +526,7 @@ allow arbitrary source/log bodies, credentials or private Rubrics. See
 | Argument | Type | Required/default | What happens when the limit is reached |
 | --- | --- | --- | --- |
 | `max_spans` | positive `int` | `200` | After this many ended spans have been retained for a Run, additional spans are dropped and the Evidence reports the drop instead of growing memory without bound. |
-| `max_attributes` | positive `int` | `32` | Keeps at most this many safe, allowlisted attributes on each span; additional attributes are dropped and counted. Sensitive attributes remain rejected regardless of this number. |
+| `max_attributes` | positive `int` | `128` | Keeps at most this many admitted attributes per span; additional attributes are dropped and counted. Raw capture allows richer keys under its contract; classic/protected/resource/event restrictions remain. This is a producer capacity, not a server hard ceiling. |
 | `max_events_per_span` | positive `int` | `20` | Keeps at most this many safe OTel events on each span; later events are dropped and reported. |
 | `max_text_length` | positive `int` | `256` characters | Bounds retained metadata strings. Tool arguments/results use a separate 4 MiB canonical JSON limit and are omitted whole, never truncated. See [Runtime Trace](runtime-trace.md). |
 | `max_total_bytes` | positive `int` | `8388608` bytes (8 MiB) | Caps the compact JSON size of all committed Trace envelopes in one Run. Run-managed captures reserve an equal share for each remaining Case step so early steps cannot consume the entire budget; unused bytes remain available to later steps. KUMA deterministically drops excess Trace data and reports the loss; the value must still fit the smallest valid envelope. |
@@ -577,7 +579,7 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 | `document` | Mapping[str, Any] | Required | Finalized session.export() object or decoded saved capture JSON; never a filename. Original data remains unchanged. |
 | `agent_name` | str | Required | Caller-declared nonblank Agent name, at most 200 characters; explicitly labeled as a declaration, not observed identity. |
 | `agent_version` | str | Required | Caller-declared nonblank Agent version, at most 200 characters; never inferred from a model name. |
-| `redact_sensitive` | bool | `True` | Default bounded redaction; marked raw captures require explicit False with a content-free warning. Previously redacted content cannot be recovered. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:capture_to_atif:end -->
 
@@ -591,24 +593,50 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 
 Record normal Agent execution, save locally first, then follow acknowledged browser upload consent. Never automatically Judge.
 
-<!-- api-parameters:capture:start -->
+### User-selected capture policy and decorators
 
-| Argument | Type | Required/default | What it does and when to use it |
+See [capture lifecycle](capture-lifecycle.md) for exact local/raw/upload boundaries.
+
+The unpublished privacy_policy API is replaced by the span-only mask_spans callback.
+Tasks/rules are caller-supplied, not filtered. No built-in redactor is restored.
+
+<!-- api-parameters:block:start -->
+| Argument | Type | Required/default | Meaning |
 | --- | --- | --- | --- |
-| `task` | str | Required | Actual original task, nonblank1..12000 characters; recognized secrets are redacted before persistence, with a limitation. The Agent input is caller-owned and is never mutated. No success/reference is invented. |
-| `framework` | str | `'existing'` | existing (default) observes application-owned OTel wiring; openai/langchain/langgraph explicitly enable the supported optional hook. |
+| `function` | _F | Required | Sync/coroutine function to execute under context-local KUMA exclusion. Generator functions are rejected. |
+<!-- api-parameters:block:end -->
+
+Returns the same calling convention; exceptions/cancellation propagate. No network,
+task creation or upload is added. Existing active observations retain user_blocked
+and actual excluded start counts, not names/bodies. External exporters are unaffected.
+
+<!-- api-parameters:CaptureSession.__call__:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `function` | Callable[_P, _R] | Required | Sync/coroutine function; every invocation receives a fresh capture session. Generators and used templates are rejected. |
+<!-- api-parameters:CaptureSession.__call__:end -->
+
+Use `@capture(task="...")` or the wrapper's `@client.capture("...")`. Return values
+and original errors are unchanged; async functions use async exit. Use the existing
+with/async-with form to inspect each session; there is no shared last-session.
+
+<!-- api-parameters:capture:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `task` | str | Required | Actual original task, nonblank1..12000 characters, retained as supplied. mask_spans does not filter tasks/rules. The Agent input is caller-owned and never mutated. No success/reference is invented. |
+| `name` | str \| None | `None` | Optional nonblank UTF-8 transient session label, at most256 characters. Decorators default to the function name; contexts default to None. No synthetic span, archive field, task or Agent identity is created. |
+| `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph explicitly enable the supported optional hook. anthropic requires genai and client >=0.51.0,<1 without native tracing. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Existing SDK-compatible provider, preserved as-is. None reuses compatible global/established KUMA wiring, or creates a private no-exporter provider for an explicit selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing Agent workspace, default current directory; no scanning. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing external parent, disjoint from workspace, or None for ~/.kuma-captures. Default root and .kuma/captures are created on entry. |
 | `tools` | list[dict] \| None | `None` | Optional complete v1 tool policies; None means unknown, [] declares no tools. No tool catalog is inferred from observed calls. |
 | `requirements` | dict \| None | `None` | Optional complete advanced v1 profile with objective equal to the original task; mutually exclusive with tools. No JSON file required. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing observation limits. Omissions and zero capture remain visible; no hidden whole-field truncation. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
-
-| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
-
-| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
-
+| `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
+| `mask_spans` | MaskSpansHook \| None | `None` | Synchronous hook(params=MaskSpansParams) returning sparse MaskSpansResult or None/no-op. Span-only, before any finalized sink; task/requirements, resource, topology and original provider are unchanged. |
+| `auto_upload` | bool \| None | `None` | Strict bool or None, default None follows acknowledged browser consent. False disables. True cannot grant missing user_rules_v1 upload consent. |
+| `persist` | str \| None | `None` | None (default), local or upload_or_local. KUMA_CAPTURE_PERSIST accepts the same strings; either local value is a hard automatic-upload veto. upload_or_local preserves consent checks and auto_upload=False, not a promise of upload. Both selectors are validated once before capture begins. |
 <!-- api-parameters:capture:end -->
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
@@ -629,7 +657,7 @@ Load one durable ID and atomically export its task-bound document without overwr
 | `path` | str \| os.PathLike | Required | New destination path with an existing parent; existing targets are rejected. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing original workspace path, default current directory. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Original disjoint external parent or None for ~/.kuma-captures. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:export_capture:end -->
 
@@ -675,7 +703,7 @@ Read at most limit summaries, newest local file first; never emit task/body cont
 | `repo_path` | str \| os.PathLike | `'.'` | Existing original workspace path, default current directory; no scanning. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Original external parent or None for ~/.kuma-captures; must exist. |
 | `limit` | int | `20` | Integer 1..100, default 20; maximum summaries, not automatic pagination. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:list_captures:end -->
 
@@ -690,23 +718,22 @@ Read at most limit summaries, newest local file first; never emit task/body cont
 Construct a one-shot local capture; prefer the capture() factory.
 
 <!-- api-parameters:CaptureSession:start -->
-
-| Argument | Type | Required/default | What it does and when to use it |
+| Argument | Type | Required/default | Meaning |
 | --- | --- | --- | --- |
-| `task` | str | Required | Original nonblank task, 1..12000 characters; recognized secrets are redacted. |
-| `framework` | str | `'existing'` | existing, openai, langchain or langgraph; default existing preserves wiring. |
+| `task` | str | Required | Original nonblank task, 1..12000 characters; caller-supplied and not masked. |
+| `name` | str \| None | `None` | Transient display label, None or nonblank UTF-8 text up to256 characters. Decorators default to their function name; never archived or used as identity. |
+| `framework` | str \| None | `None` | existing, openai, langchain, langgraph or anthropic selects wiring. Anthropic requires the genai backend and client >=0.51.0,<1; native tracing-capable clients are rejected before owned setup. None (default) uses instrument's selection, otherwise existing wiring. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint external parent, or None for ~/.kuma-captures. |
 | `tools` | list[dict] \| None | `None` | Complete declared tool policies, None for unknown or [] for no tools. |
 | `requirements` | dict \| None | `None` | Advanced v1 rules matching the task; mutually exclusive with tools. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for observation defaults; at least 2048 bytes. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
-
-| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
-
-| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
-
+| `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
+| `mask_spans` | MaskSpansHook \| None | `None` | Synchronous span-only finalizer or None; see kuma.mask. Runs once before local save. It does not filter task/requirements. |
+| `auto_upload` | bool \| None | `None` | Strict bool or None. None follows acknowledged browser consent; False disables. True still requires acknowledged user_rules_v1 upload consent. |
+| `persist` | str \| None | `None` | None (default), local or upload_or_local. None adds no override. KUMA_CAPTURE_PERSIST accepts the same two strings. Either local value disables automatic upload even with auto_upload=True; upload_or_local retains consent checks and cannot override auto_upload=False or raw policy. |
 <!-- api-parameters:CaptureSession:end -->
 
 **Returns:** Inactive CaptureSession with stable capture_id and persistence_status=not_saved.
@@ -866,7 +893,7 @@ Return detached finalized capture data, including task, gaps and actual executio
 
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:CaptureSession.export:end -->
 
@@ -1140,7 +1167,7 @@ Group recorded operations structurally, without turning errors into Agent fault.
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `observation` | Mapping[str, Any] | Required | Completed kuma.observe().export() data, validated using its existing contract. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:classify_observation:end -->
 
@@ -1161,7 +1188,7 @@ Prepare actual observed spans with caller requirements and explicit capture gaps
 | `observation` | Mapping[str, Any] | Required | Completed local export from existing kuma.observe; never an active session. |
 | `requirements` | Mapping[str, Any] | Required | Reviewed v1 task/tool/retry/budget document; full field guide in platform docs. |
 | `sample` | str | `'trajectory'` | Review label, nonblank up to 200 characters, defaults to trajectory. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:prepare_observation:end -->
 
@@ -1225,7 +1252,7 @@ Prepare ATIF as a normal public review bundle with exact source coordinates.
 | `sample` | str | `'trajectory'` | Nonblank review label up to 200 characters, default trajectory. |
 | `tools` | list[dict[str, Any]] \| None | `None` | Actual declared tools, None for unknown, empty list for explicitly no tools. |
 | `limitations` | list[str] \| tuple[str, ...] | `()` | Up to 32 caller-known capture limits. Format notes use remaining slots; Core independently preserves source-format and coordinate semantics. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:prepare_atif:end -->
 
@@ -1396,20 +1423,21 @@ No module-global `openai` facade or Azure/realtime/entire-upstream compatibility
 ### OpenAI.capture / AsyncOpenAI.capture
 
 <!-- api-parameters:OpenAI.capture:start -->
-| Parameter | Type | Default | Meaning |
+| Argument | Type | Required/default | Meaning |
 | --- | --- | --- | --- |
-| `task` | str | Required | Original nonblank task, 1..12000 characters; never sent to the provider by this helper. |
-| `tracer_provider` | Any | `None` | Preserve this compatible OTel provider; otherwise reuse compatible global/KUMA wiring. |
-| `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path; not scanned. |
-| `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint parent or default ~/.kuma-captures; managed capture is saved on exit. |
-| `tools` | list[dict] \| None | `None` | Complete declared policies, unknown by default; [] means no tools, not an execution trace. |
-| `requirements` | dict \| None | `None` | Advanced v1 rules matching task; excludes tools. |
-| `limits` | TraceEvidenceLimits \| None | `None` | Existing bounded observation defaults; omissions remain explicit. |
-| `redact_sensitive` | bool | `True` | Strict opt-out False warns before plaintext retention; cannot restore previously redacted content. |
-| `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
-
-| `persist` | str \| None | `None` | Optional local or upload_or_local; KUMA_CAPTURE_PERSIST accepts the same modes. Either local value vetoes automatic upload. upload_or_local preserves consent, raw policy and auto_upload=False; it does not guarantee upload. Both selectors are validated at construction. |
-
+| `task` | str | Required | Required original nonblank task, 1..12000 characters. Passed to capture(), not to the provider; retained unchanged by the span-only hook. |
+| `tracer_provider` | Any | `None` | Existing compatible OTel provider or None to reuse KUMA wiring/global compatible provider. External hooks are never replaced. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
+| `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint local parent, or None for ~/.kuma-captures. Capture creates its managed subdirectory and saves on scope exit. |
+| `tools` | list[dict] \| None | `None` | Complete declared tool policies or None (unknown); [] declares no tools. Provider tools parameters are proposals, not executed tool evidence. |
+| `requirements` | dict \| None | `None` | Advanced v1 rules matching task or None; excludes tools. |
+| `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing bounded observation defaults. |
+| `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
+| `name` | str \| None | `None` | Optional transient capture display label; no recorded span is renamed. |
+| `mask_spans` | MaskSpansHook \| None | `None` | Optional synchronous span-only finalizer, passed to capture. Task/rules and original provider requests are unchanged. |
+| `auto_upload` | bool \| None | `None` | Strict bool or None, default None follows acknowledged browser consent. False disables; True cannot grant missing user_rules_v1 upload consent. |
+| `persist` | str \| None | `None` | None (default), local or upload_or_local. Either this parameter or KUMA_CAPTURE_PERSIST=local disables automatic upload, even with True. upload_or_local keeps ordinary consent/raw/auto_upload checks unchanged. |
 <!-- api-parameters:OpenAI.capture:end -->
 
 Returns the existing one-shot CaptureSession (`with` or `async with`), not a new
@@ -1463,7 +1491,7 @@ local/remote captures. Does not claim remote revocation when offline/local-only.
 <!-- api-parameters:set_auto_upload:start -->
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | bool | Required | Locally disable or re-enable still-valid previously approved redacted upload consent. |
+| `enabled` | bool | Required | Locally disable or re-enable still-valid previously approved upload consent without expanding its content policy. |
 <!-- api-parameters:set_auto_upload:end -->
 
 Returns None. Raises ConfigurationError for missing consent/acknowledgment or inaccessible
@@ -1483,3 +1511,88 @@ Returns safe upload_status/error/uploaded_trace_id. Raises KumaError for unreada
 invalid or raw capture before dispatch. Reads the exact saved capture, checks original
 identity/origin/hash and attempts at most one same-key import, never Judge or a new paid key.
 Changed bindings conflict. Raw captures cannot use this automatic-upload recovery API.
+
+
+### instrument
+
+<!-- api-parameters:instrument:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `framework` | str \| bool \| None | `None` | openai, langchain, langgraph or anthropic installs/reuses that integration. Anthropic requires genai and client >=0.51.0,<1 without native tracing. True reads KUMA_CAPTURE_FRAMEWORK; None does so only when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future KUMA default selection, without uninstalling existing hooks. |
+| `tracer_provider` | Any | `None` | Optional existing provider for the selected integration. Ownership and conflict rules are identical to capture's explicit framework option; user exporters and global providers are unchanged. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+<!-- api-parameters:instrument:end -->
+
+
+### active_capture
+
+<!-- api-parameters:active_capture:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+<!-- api-parameters:active_capture:end -->
+
+
+### CaptureSession.name
+
+<!-- api-parameters:CaptureSession.name:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+<!-- api-parameters:CaptureSession.name:end -->
+
+
+### SpanSnapshot
+
+<!-- api-parameters:SpanSnapshot:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `trace_id` | str | Required | Actual 32-character hexadecimal trace coordinate. |
+| `span_id` | str | Required | Actual 16-character hexadecimal span coordinate, unique in this batch. |
+| `parent_span_id` | str \| None | Required | Recorded parent coordinate or None, never inferred. |
+| `name` | str | Required | Recorded span name; read-only, not the transient session label. |
+| `attributes` | Mapping[str, Any] | Required | Recursively immutable retained attributes and effective recorded bodies. |
+| `resource_attributes` | Mapping[str, Any] | Required | Recursively immutable bounded resource metadata, not patchable. |
+| `scope_name` | str | Required | Recorded instrumentation scope name, not authenticated identity. |
+| `scope_version` | str | Required | Recorded instrumentation version, possibly empty. |
+<!-- api-parameters:SpanSnapshot:end -->
+
+
+### MaskSpansParams
+
+<!-- api-parameters:MaskSpansParams:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `spans` | Mapping[str, SpanSnapshot] | Required | Read-only mapping of actual span_id to SpanSnapshot; no blocked spans. |
+<!-- api-parameters:MaskSpansParams:end -->
+
+
+### SpanPatch
+
+<!-- api-parameters:SpanPatch:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `delete_attributes` | Sequence[str] | `()` | Tuple/list of attribute keys, default empty; absent keys are no-op. |
+| `set_attributes` | Mapping[str, Any] | `{}` | Mapping of keys to finite bounded replacement values, default empty. Applied after deletion. No source coordinates or execution facts may be forged. |
+<!-- api-parameters:SpanPatch:end -->
+
+
+### MaskSpansResult
+
+<!-- api-parameters:MaskSpansResult:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `span_patches` | Mapping[str, SpanPatch \| None] | `{}` | Mapping of actual span IDs to SpanPatch or None/no-op, default empty. Unknown or ambiguous identities fail finalization without echoing them. |
+<!-- api-parameters:MaskSpansResult:end -->
+
+
+### observe
+
+<!-- api-parameters:observe:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `tracer_provider` | Any | `None` | Existing OTel SDK-compatible provider, or None to resolve the global provider at entry. KUMA never installs a global provider or instrumentation. Unavailable capture does not block Agent execution. |
+| `external_run_id` | str \| None | `None` | Optional safe ASCII correlation label, 1-128 characters; letters/digits followed by letters/digits/dot/underscore/colon/hyphen. Not authentication; do not put credentials or user content in IDs. |
+| `external_invocation_id` | str \| None | `None` | Optional invocation label with the same constraints. |
+| `limits` | TraceEvidenceLimits \| None | `None` | Existing TraceEvidenceLimits, or defaults. max_total_bytes must be at least 2048. Export additionally has a hard 5 MiB aggregate cap and 10000 span cap; body/attribute/privacy limits remain enforced. |
+| `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
+| `mask_spans` | MaskSpansHook \| None | `None` | Optional synchronous callback receiving params=MaskSpansParams, returning sparse MaskSpansResult or None/no-op. Span-only; no task, resource or topology edits. Runs once before export/save, outside locks. Invalid results prevent publication; original Agent exceptions win. |
+<!-- api-parameters:observe:end -->

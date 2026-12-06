@@ -39,6 +39,64 @@ class PublicApi:
 
 CAPTURE_TRAJECTORY_APIS = (
     PublicApi(
+        "instrument",
+        "src/kuma/instrument.py",
+        "instrument",
+        check_signature_values=True,
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+    ),
+    PublicApi(
+        "active_capture",
+        "src/kuma/capture.py",
+        "active_capture",
+        check_signature_values=True,
+        required_docstring_sections=("Returns", "Side Effects"),
+    ),
+    PublicApi(
+        "CaptureSession.name",
+        "src/kuma/capture.py",
+        "CaptureSession.name",
+        required_docstring_sections=("Returns", "Side Effects"),
+    ),
+    *(
+        PublicApi(
+            name,
+            "src/kuma/mask.py",
+            name,
+            dataclass_fields=True,
+            required_docstring_sections=("Args", "Returns", "Side Effects"),
+        )
+        for name in ("SpanSnapshot", "MaskSpansParams", "SpanPatch", "MaskSpansResult")
+    ),
+    PublicApi(
+        "observe",
+        "src/kuma/observation.py",
+        "observe",
+        check_signature_values=True,
+        required_docstring_sections=(
+            "Args",
+            "Returns",
+            "Raises",
+            "Preconditions",
+            "Postconditions",
+            "Security/Privacy",
+        ),
+    ),
+    PublicApi(
+        "block",
+        "src/kuma/capture_block.py",
+        "block",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
+        "CaptureSession.__call__",
+        "src/kuma/capture.py",
+        "CaptureSession.__call__",
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+        check_signature_values=True,
+    ),
+    PublicApi(
         "login",
         "src/kuma/login.py",
         "login",
@@ -705,6 +763,19 @@ def _validate_capture_trajectory_inventory() -> list[str]:
     """Keep public definitions in these new surfaces from silently escaping the guard."""
     registered = {(api.source, api.qualified_name) for api in CAPTURE_TRAJECTORY_APIS}
     expected = {
+        ("src/kuma/instrument.py", "instrument"),
+        ("src/kuma/observation.py", "observe"),
+        *(
+            ("src/kuma/mask.py", name)
+            for name in (
+                "SpanSnapshot",
+                "MaskSpansParams",
+                "SpanPatch",
+                "MaskSpansResult",
+            )
+        ),
+        ("src/kuma/capture_block.py", "block"),
+        ("src/kuma/capture.py", "CaptureSession.__call__"),
         ("src/kuma/login.py", "login"),
         ("src/kuma/login.py", "logout"),
         ("src/kuma/login.py", "set_auto_upload"),

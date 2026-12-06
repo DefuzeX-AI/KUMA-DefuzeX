@@ -9,7 +9,13 @@ from typing import Any
 from . import observation_contract
 from .errors import ValidationError
 from .trajectory import prepare_review
-from .trajectory_privacy import LOCAL_WARNING, local_observation, privacy_operation
+from .trajectory_privacy import (
+    LOCAL_WARNING,
+    capture_operation,
+    local_capture_policy,
+    local_observation,
+    privacy_operation,
+)
 from .trajectory_requirements import requirements_fingerprint, validate_requirements
 
 _OPERATIONS = {
@@ -24,16 +30,17 @@ _OPERATIONS = {
 }
 
 
-@privacy_operation(LOCAL_WARNING)
+@capture_operation(LOCAL_WARNING)
 def classify_observation(
-    observation: Mapping[str, Any], *, redact_sensitive: bool = True
+    observation: Mapping[str, Any], *, redact_sensitive: bool | None = None
 ) -> dict[str, Any]:
     """Group recorded operations structurally, without turning errors into Agent fault.
 
     Args:
         observation: Completed kuma.observe().export() data, validated using its existing contract.
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
         v1 inventory of exact trace/span/parent IDs, operation classes, recorded statuses and
         durations; unmapped operations are other. Counts describe retained spans only. Includes
@@ -44,6 +51,7 @@ def classify_observation(
         Emits RawContentWarning when redact_sensitive=False; no collector, Agent,
         tool, network or filesystem operation.
     """
+    redact_sensitive = local_capture_policy(observation, redact_sensitive)
     safe = local_observation(observation, redact_sensitive=redact_sensitive)
     spans = []
     counts: Counter[str] = Counter()
@@ -75,13 +83,13 @@ def classify_observation(
     }
 
 
-@privacy_operation(LOCAL_WARNING)
+@capture_operation(LOCAL_WARNING)
 def prepare_observation(
     observation: Mapping[str, Any],
     requirements: Mapping[str, Any],
     *,
     sample: str = "trajectory",
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
 ) -> dict[str, Any]:
     """Prepare actual observed spans with caller requirements and explicit capture gaps.
 
@@ -89,8 +97,9 @@ def prepare_observation(
         observation: Completed local export from existing kuma.observe; never an active session.
         requirements: Reviewed v1 task/tool/retry/budget document; full field guide in platform docs.
         sample: Review label, nonblank up to 200 characters, defaults to trajectory.
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
         kuma.trajectory_submission.v1 with detached bundle, requirements, content revision,
         recorded observation ID and structural inventory. Empty capture is represented by a
@@ -101,6 +110,7 @@ def prepare_observation(
         Emits RawContentWarning when redact_sensitive=False; preparation does not
         upload, evaluate, save or charge.
     """
+    redact_sensitive = local_capture_policy(observation, redact_sensitive)
     safe = local_observation(observation, redact_sensitive=redact_sensitive)
     profile = validate_requirements(requirements, redact_sensitive=redact_sensitive)
     events = [

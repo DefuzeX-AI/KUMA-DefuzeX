@@ -46,7 +46,7 @@ python -m pip install --upgrade kuma-defuzex
 
 The package is `kuma-defuzex`; Python imports and the CLI use `kuma`.
 
-## Capture normal execution (0.5.0)
+## Capture normal execution (0.8.0)
 
 Install the capture extra matching your Agent, then wrap its normal invocation:
 
@@ -54,16 +54,19 @@ Install the capture extra matching your Agent, then wrap its normal invocation:
 from kuma import capture
 
 task = "The actual original task for this run."
-with capture(task, framework="langgraph") as recorded:
+with capture(task, framework="langgraph", persist="local") as recorded:
     answer = my_agent.invoke({"messages": [("user", task)]})
 print(recorded.capture_id)
 ```
 
-KUMA automatically saves redacted data outside the workspace by default. In another process:
+KUMA saves observed content as a local plaintext artifact outside the workspace.
+Use `mask_spans` and `@block` to exclude selected content; built-in credential/PII
+filtering is not implicitly applied. Local capture and export need no login.
+In another process:
 
 ```sh
 python -m kuma captures export cap_REPLACE_WITH_PRINTED_ID --output capture.json
-python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --output review.json
+python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
 ```
 
 Only explicit Judge needs `KUMA_API_KEY` and can settle the existing Judge fee.
@@ -71,9 +74,12 @@ No hand-built ATIF or requirements file is needed for this flow. Preserve the sa
 capture/rules/key after timeout. See the [capture guide](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/capture-lifecycle.md)
 for installation, supported integrations, task/tool rules, storage and honest gaps.
 
-KUMA 0.7.0 also supports explicit per-operation original-content retention after a
-warning. Read the [privacy and persistence boundary](docs/capture-lifecycle.md#explicit-original-content)
-before using `redact_sensitive=False`; previously redacted data cannot be recovered.
+Remote Judge still requires explicit original-content authorization. Browser
+`user_rules_v1` consent separately permits automatic upload; existing protected-only
+profiles must be reauthorized with `kuma login --new`. `persist="local"` prevents
+upload but does not disable local saving. Read the
+[privacy boundary](docs/capture-lifecycle.md#explicit-original-content).
+Previously redacted data cannot be recovered.
 
 ## Trajectory Judge: one Kuma Key
 
@@ -125,7 +131,8 @@ reparse points, reporting incomplete capture. An explicitly configured external
 ## Next steps
 
 - [Use OpenAI convenience clients](docs/openai-capture.md) with explicit task capture; no automatic Judge.
-- [Browser login and capture upload](docs/browser-login.md): optional native-vault authorization, consent-bound redacted upload and explicit recovery.
+- [Browser login and capture upload](docs/browser-login.md): optional native-vault authorization, explicit content-scope consent and recovery.
+- [GenAI integrations](docs/genai-capture.md): opt-in OpenAI, LangChain/LangGraph and bounded Anthropic support; existing OpenInference remains available.
 - [Run an official evaluation](docs/sdk-guide.md) with the full Case and Judge workflow.
 - [Observe an Agent locally](docs/observation.md) without a Case, Judge, or
   automatic upload.

@@ -24,7 +24,7 @@ def main() -> None:
         document,
         agent_name=args.agent_name,
         agent_version=args.agent_version,
-        redact_sensitive=not args.no_redact_sensitive,
+        redact_sensitive=False if args.no_redact_sensitive else None,
     )
     print(json.dumps(result, ensure_ascii=True, indent=2))
 

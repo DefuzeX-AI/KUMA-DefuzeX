@@ -20,6 +20,69 @@ MODEL_STATES = frozenset(
         "invalid",
     }
 )
+
+
+def completion_unconfirmed(content: Mapping[str, Any]) -> bool:
+    """Recognize explicit Chat streaming without observed terminal choice evidence.
+
+    The mapper calls this only for an observed chat operation, before masking.
+    A recorded chunk remains present; this diagnostic neither asserts provider
+    failure nor invents absent output. Missing streaming declaration, Responses
+    and nested business JSON do not qualify. Any nonblank terminal reason confirms
+    protocol termination, not task success or a naturally complete answer.
+    """
+    request = content["input"].get("value")
+    output = content["output"].get("value")
+    if not (
+        isinstance(request, Mapping)
+        and request.get("stream") is True
+        and isinstance(output, Mapping)
+        and output.get("object") == "chat.completion.chunk"
+    ):
+        return False
+    choices = output.get("choices")
+    return not (
+        isinstance(choices, list)
+        and bool(choices)
+        and all(
+            isinstance(choice, Mapping)
+            and isinstance(choice.get("finish_reason"), str)
+            and bool(choice["finish_reason"].strip())
+            for choice in choices
+        )
+    )
+
+
+def genai_completion_unconfirmed(attributes: Mapping, scope: Mapping) -> bool:
+    """Recognize inspected GenAI1.3b0 OpenAI/Anthropic termination metadata.
+
+    OpenAI's content-enabled early-close path may substitute error for missing
+    finish evidence; Anthropic's inspected early-close path omits finish reasons.
+    Neither the error fallback nor an absent list confirms termination.
+    No provider response, body, span name or execution state is rewritten.
+    """
+    if not (
+        attributes.get("gen_ai.operation.name") == "chat"
+        and scope.get("name")
+        in {
+            "opentelemetry.instrumentation.genai.openai",
+            "opentelemetry.instrumentation.genai.anthropic",
+        }
+        and scope.get("version") == "1.3b0"
+        and attributes.get("gen_ai.request.stream") is True
+    ):
+        return False
+    reasons = attributes.get("gen_ai.response.finish_reasons")
+    return not (
+        isinstance(reasons, (list, tuple))
+        and bool(reasons)
+        and all(
+            type(reason) is str and bool(reason.strip()) and reason != "error"
+            for reason in reasons
+        )
+    )
+
+
 _MESSAGE = re.compile(
     r"llm\.(input|output)_messages\.(0|[1-9][0-9]{0,2})\."
     r"(message\.(?:role|content|name|tool_call_id|function_call_name|"

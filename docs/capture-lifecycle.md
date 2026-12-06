@@ -1,11 +1,175 @@
 # Capture normal Agent execution, export, then Judge
 
-New in KUMA 0.5.0. Opt in once around your normal Agent call. KUMA wires the selected
-supported instrumentation, records actual ended calls and automatically saves a
-redacted local capture. A later installed-SDK command exports or explicitly reviews
-that capture. You do not construct ATIF, convert events or create a requirements file.
+Capture was introduced in KUMA 0.5.0. This guide describes the current source
+candidate, including the unpublished PR182 interface; official0.7.5 does not yet
+contain its new defaults, mask hook or versioned upload consent.
+
+Opt in once around your normal Agent call. KUMA wires the selected supported
+instrumentation, records actual ended calls and saves a local capture. Content is
+retained unless your `mask_spans` callback transforms it or `@block` excludes it;
+there is no implicit credential/PII redaction. A later SDK command exports or
+explicitly reviews that capture. Basic use needs no ATIF or requirements file.
 
 ## Local ATIF assembly
+
+### Decorate one complete invocation or exclude a dynamic scope
+
+```python
+from kuma import block, capture
+
+@block
+def private_step():
+    return run_private_tool()  # Still executes; KUMA does not record this scope.
+
+@capture(task="My task", framework="openai", auto_upload=False)
+async def run():
+    private_step()
+    return await run_agent()
+```
+
+Each decorated invocation receives a fresh capture ID, local document and independent
+upload state. Sync functions use the existing synchronous exit; coroutine functions
+stay captured through the actual await and use async exit. Exceptions/cancellation
+propagate with the existing local-first and original-Agent-error priority. For direct
+per-call export, bind or status access, keep using `with capture(...) as session`;
+there is deliberately no racy shared `last_session`. `client.capture(...)` supports
+the same decorator semantics. Generator/async-generator functions and non-function
+callables are rejected at decoration, before execution. No task/arguments/Agent
+identity is inferred from a function name. Decoration does not execute or upload.
+
+`@block` excludes intercepted span starts in its context and dynamic subcalls,
+including awaits. Late span endings cannot restore excluded content. The fixed
+root gap `user_blocked` and existing observed/dropped counters describe only actual
+intercepted span starts; a block emitting no span records the gap but adds zero.
+No-span captures retain the existing failed/unknown interpretation, not success.
+No excluded function name, input/output or body is retained by KUMA or recoverable
+through local export, ATIF, automatic/explicit upload. This does **not** control
+application-owned exporters or track returned values into later independent calls.
+The exclusion belongs to capture/observe; a separately configured classic Run
+Trace collector is not controlled by this decorator.
+
+Nested block and concurrent tasks remain isolated. For an ordinary executor,
+create `session.bind(worker)` **inside the blocked scope**, or decorate the actual
+worker with `@block` before binding it. A worker bound earlier while unblocked
+keeps that earlier context: submitting it from a later blocked parent does not
+carry the parent's exclusion across the thread boundary. Same-thread invocation
+does preserve the caller's active exclusion. No executor is patched and no causal
+propagation is inferred. Calling an already-decorated function inside block bypasses capture
+and executes/awaits the original function without new persistence or upload.
+Both decorator orders preserve the business result/exception; capture outside block
+can save its own task metadata and a gap with no excluded body. Constructing or
+explicitly entering a new with/async-with task capture inside block is unsupported
+and rejected before task retention/persistence. Observation
+scopes inside block retain only safe metadata/gaps. Protocol/type/size/association
+boundaries remain: decorators do not make malformed attributes valid. Rich raw
+span attributes are distinct from the unchanged resource/event/classic/protected
+rules. `instrument` selects process-wide hooks through existing locking and
+ownership; it creates no ambient collector and does not uninstall hooks.
+
+The decorator ergonomics build on Moshiii's proposal in
+[KUMA PR182](https://github.com/DefuzeX-AI/KUMA-DefuzeX/pull/182), implemented through
+the canonical session lifecycle rather than its draft collector implementation.
+Cloud readers must support `user_blocked` before new gap-bearing data can upload;
+the SDK does not hide rejection or silently remove the gap for an old server.
+
+### User-selected local content rules
+
+`capture`, `observe` and `OpenAI/AsyncOpenAI.capture` accept `mask_spans`.
+This replaces the unpublished `CapturePrivacyPolicy`/`privacy_policy` interface;
+there are not two filtering pipelines. No hook means content is retained, except
+for `@block` and structural/size boundaries. No built-in secret/PII filter is added.
+The callback is span-only: callers supply appropriate task/requirements themselves.
+
+```python
+from kuma import capture, capture_to_atif
+from kuma.mask import MaskSpansResult, SpanPatch
+
+def remove_model_input(*, params):
+    return MaskSpansResult({
+        span_id: SpanPatch(delete_attributes=("input.value",))
+        for span_id, span in params.spans.items()
+        if "input.value" in span.attributes
+    })
+
+with capture("My task", mask_spans=remove_model_input, auto_upload=False) as recorded:
+    run_agent()  # Existing instrumentation observes the caller-owned execution.
+source = recorded.export()
+atif = capture_to_atif(
+    source, agent_name="MyAgent", agent_version="1"
+)
+```
+
+The synchronous callback receives recursively read-only detached snapshots once,
+after collection stops and before any finalized export/save/upload. It returns
+None/no-op or sparse patches: delete keys first, then set bounded replacement values.
+Use effective `input.value`/`output.value` for canonical model bodies. Redundant
+aliases cannot restore a removed body. Missing bodies cannot be fabricated; actual
+roles/call IDs, operation/usage and topology cannot be forged. Names/resources are
+read-only. `trace_mask_applied` records an actual transformation, not verified
+secret detection; existing losses remain. A callback cannot see blocked content.
+
+Callback failure or invalid patches prevent unmasked export/save/upload. On normal
+completion a fixed error is raised; the original Agent error wins otherwise.
+Async finalization offloads synchronous callback work, but cancelled tasks never
+publish its later result. Arbitrary Python callbacks are not sandboxed or forcibly
+terminated; coroutine/generator callbacks are rejected. External exporters remain
+independent. Callback code is not serialized; recovery reuses the saved bytes/key.
+
+Default attribute capacity is128; explicit limits such as129 remain supported.
+
+For observed Chat streaming input with literal `stream=true` and a
+`chat.completion.chunk` output, absent/blank terminal choice reasons add
+`trace_model_completion_unconfirmed`. Partial recorded output remains present;
+the gap is computed before masking and cannot be erased by supplying a terminal
+field in a patch. A terminal reason such as `length` confirms a protocol ending,
+not task success or a naturally complete answer. This rule does not infer stream
+completion from span names/status or apply to Responses or nested business JSON.
+Raw capture retains ordinary scalar/short scalar-array attributes instead of a
+keyword allowlist. Known body keys use whole ASCII-canonical finite JSON up to4MiB,
+not truncated prefixes. Existing aggregate Observation5MiB/Core bundle4MiB limits
+still win. Resource/event and protected/cloud/classic contracts do not widen.
+
+Collection accepts `redact_sensitive=None` (default) or False. Explicit True is
+rejected before retention with a migration error: use a span masking callback,
+not a silently ignored protection request. A value-free warning precedes capture.
+New data keeps the existing raw marker: built-in protected admission is not asserted.
+Local export/save/ATIF/preparation inherit the stored marker when the flag is omitted;
+they do not re-filter retained content. True rejects a raw artifact. Historical
+protected captures keep their bytes/hashes, and removed content cannot be restored.
+
+**Local rules are not upload consent.** A new browser authorization must explicitly
+approve `content_policy=user_rules_v1` and automatic upload. Old grants, manual keys
+and environment keys do not grant this permission. After durable acknowledgment,
+the matching profile is reused without per-capture confirmation. Use `kuma login
+--new` to approve the new scope; the SDK never opens it automatically. Local saving
+remains available without credentials. Local/off overrides and revocation still
+prevent dispatch. Rule configuration is not stored in artifacts or diagnostics;
+recovery reuses saved content, not new rules. Explicit remote low-level upload/Judge
+retain their own raw flag and fee contracts. Logs remain protected; external
+exporters are independent. See [browser consent](browser-login.md).
+Task/profile fields, resource metadata and span names are not filtered by this
+hook. Do not rely on a span patch to sanitize them; choose appropriate inputs.
+
+### Optional process hooks and active task lookup
+
+`kuma.instrument("openai")` installs/reuses the existing optional hook under its
+ownership lock; it does not create a task, archive or upload. Subsequent
+`capture(task=...)` may reuse that selection. Explicit provider/framework options
+win. `framework=None` (omitted) uses the selected integration or existing wiring;
+explicit `framework="existing"` bypasses that selection, as does an explicit provider.
+`instrument(False)` clears future selection only; it does not uninstall hooks.
+`instrument(True)` reads KUMA_CAPTURE_FRAMEWORK; `instrument()` additionally
+requires KUMA_INSTRUMENT enabled. Missing/invalid selection fails safely and leaves
+the prior successful selection intact. Application exporters are never replaced.
+
+`active_capture()` returns the current active task session, or None outside it,
+inside block, or after its window closes. `session.name` is an optional transient
+label, defaulting to a decorator's function name, never a recorded span/Agent ID or
+archive field. Capture roots cannot nest; use ordinary child OTel spans inside one
+root. Separate concurrent roots remain context-local. Existing session export,
+bind and persistence/upload status APIs remain usable; no proxy handle replaces them.
+The interface names follow Moshiii's PR182; KUMA retains its independently tested
+lifecycle, exclusion and consent implementation rather than the draft implementation.
 
 Use `capture_to_atif` on a finalized capture when another tool needs ATIF JSON.
 Harbor is not a dependency: conversion uses the standard library and existing KUMA
@@ -56,10 +220,10 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   even if an older capture labeled it present; explicit null/empty content is distinct.
   Four-MiB/depth-32 preparation limits apply to the complete
   projection; extra metadata can make a large capture exceed those limits. No truncation.
-- Default redaction cannot restore previously removed content. Marked raw captures
-  require `redact_sensitive=False` on export, conversion and any later operation;
-  each outer operation warns before retaining plaintext. The example exposes the
-  explicit `--no-redact-sensitive` option. Logs/errors never include the body.
+- Previously removed content cannot be restored. Local export and conversion
+  inherit the capture marker; raw data does not need repeated flags. Explicit
+  remote low-level operations retain their separate choice and authorization.
+  Each outer local operation warns about plaintext. Logs/errors never include bodies.
 
 The root derived trajectory coordinate binds the selected (protected or explicitly
 raw) capture plus Agent declaration; `source_sha256` binds the selected capture JSON,
@@ -72,10 +236,12 @@ or behavioral-success claim.
 Install the extra matching your Agent, for example:
 
 ```sh
-python -m pip install --upgrade "kuma-defuzex[capture-langgraph]==0.7.0"
+python -m pip install -e ".[capture-langgraph]"
 ```
 
-Keep your Agent's normal model/tool configuration. Wrap its ordinary invocation:
+Run that command from this source checkout; it is not a claim that these candidate
+features are available in the current PyPI package. Keep your Agent's normal
+model/tool configuration. Wrap its ordinary invocation:
 
 ```python
 from kuma import capture
@@ -107,14 +273,17 @@ including partial/failed status, omissions and exact recorded source IDs.
 For explicit hosted review, set your ordinary `KUMA_API_KEY`, then:
 
 ```sh
-python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --output review.json
+python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --output review.json --no-redact-sensitive
 ```
 
 The key needs `sdk:observe` and `judge:run`. No DeepSeek, OpenRouter or storage
 credential is required. Agent runtime model/tool credentials are independent.
+The raw flag is an explicit choice for this remote Judge operation; new captures
+are raw-marked even after a user mask. Historical protected captures may omit it.
 Local list/export never upload. Ordinary capture stays local unless an explicitly
-approved [browser login profile](browser-login.md) enables automatic redacted upload;
-auto_upload=False disables it per scope. Raw captures never auto-upload. No capture
+approved [browser login profile](browser-login.md) enables automatic upload within
+its consent scope. `auto_upload=False` disables it per scope. New retained-content
+captures require `user_rules_v1` consent; legacy profiles remain protected-only. No capture
 automatically invokes Judge. Explicit `judge` uploads
 the saved observation and bound task, then invokes the existing fixed-fee service.
 Only a completed validated review settles the configured Judge fee. It never
@@ -191,8 +360,9 @@ in the SDK canonical tests; no gateway/server is created by KUMA.
 Bind only while active and finish workers before exit. Calling a saved wrapper
 after closure raises `ConfigurationError` before the Agent runs. A callback that
 already started may continue normally, but spans outside the original window are
-not reassigned to a new session. Nested sessions retain explicit ownership; the
-calling context is restored after return or failure.
+not reassigned to a new session. Independent observations retain explicit ownership;
+nested capture task roots are rejected. The calling context is restored after return
+or failure.
 
 When a compatible provider produces no completed spans in the session, KUMA emits
 a non-fatal English `RuntimeWarning` pointing to instrumentation and worker
@@ -203,6 +373,12 @@ document was saved, not that any spans were captured. Inspect `kuma captures lis
 or the exported observation before Judge; zero retained spans are rejected locally.
 
 ## Capture boundaries
+
+The table records the historical0.5.0 integration matrix, not the complete current
+wrapper test inventory. Later sync/async Chat/Responses and stream evidence is
+documented in [OpenAI capture](openai-capture.md). Current omitted framework=None
+uses instrument's selection, falling back to existing wiring; explicit existing
+overrides selection.
 
 | Selection | Optional installation | Verified ordinary execution | Scope and gaps |
 | --- | --- | --- | --- |
@@ -244,19 +420,20 @@ rewrite parent IDs. Such empty capture is exportable but rejected before Judge.
 
 ## Python API
 
-`capture(task, *, framework="existing", tracer_provider=None, repo_path=".",
-storage_path=None, tools=None, requirements=None, limits=None)` returns a one-shot
-`CaptureSession`; construction validates local options and entry performs setup.
+`capture(task, ...)` returns a one-shot `CaptureSession`; construction validates
+local options and entry performs setup. The [API reference](api-reference.md#capture)
+owns the complete current signature, including name, mask_spans, raw-policy and
+upload/persist options; the table below explains the original task/storage inputs.
 
 | Argument | Meaning |
 | --- | --- |
-| `task` | Required original task text, nonblank1..12000 characters. Recognized secrets are redacted before saving, with an explicit limitation; caller input is not mutated. |
-| `framework` | `existing`, `openai`, `langchain` or `langgraph`. Unsupported/missing selected integration fails clearly before the Agent block; no runtime dependency installation. |
+| `task` | Required original task text, nonblank1..12000 characters, retained without built-in filtering or span masking; caller input is not mutated. Choose appropriate task content yourself. |
+| `framework` | None defaults to instrument's selection or existing wiring. Explicit `existing`, `openai`, `langchain` or `langgraph` overrides selection. Unsupported/missing selected integration fails before the Agent block; no runtime dependency installation. |
 | `tracer_provider` | Optional application SDK-compatible OTel provider; preserved. None resolves the global/established selected hook as described above. |
 | `repo_path` | Existing Agent workspace, default current directory. Used only to enforce external storage selection; no recursive Agent workspace scan. |
 | `storage_path` | Existing external artifact parent, relative to repo_path or absolute, disjoint from workspace. None defaults to `~/.kuma-captures`; only this opt-in API creates its default root and `.kuma/captures`. No workspace fallback. |
 | `tools` | Optional complete v1 tool policies from the [task/tool contract](trajectory-platform.md). None means unknown; [] explicitly declares no tools. Observed tool names do not become invented policies. |
-| `requirements` | Optional advanced complete v1 profile retaining the exact original task as objective; mutually exclusive with a supplied tools list. No file is required for basic use. Sensitive advanced policies require correction, rather than silently rewriting rules. |
+| `requirements` | Optional advanced complete v1 profile retaining the exact original task as objective; mutually exclusive with a supplied tools list. No file is required for basic use. The span mask does not rewrite these caller declarations. |
 | `limits` | Optional `TraceEvidenceLimits`; defaults reuse observe limits, minimum2048 bytes, hard5MiB/10000-span observation ceilings. Actual field/body/topology omissions remain visible. |
 
 After exit, `session.capture_id` identifies the durable file. `persistence_status`
@@ -323,10 +500,11 @@ filenames, rule files and credentials are never automatically discovered.
 
 ## Durable data, privacy and evidence gaps
 
-`kuma.capture.v1` has exactly schema_version, capture_id, requirements, observation
-and instrumentation. capture_id is `cap_` plus32 lowercase hex characters. The
+`kuma.capture.v1` has schema_version, capture_id, requirements, observation
+and instrumentation, plus `content_privacy="raw"` for raw captures. Historical
+protected captures omit that marker. capture_id is `cap_` plus32 lowercase hex characters. The
 requirements field uses the existing v1 task/tool contract. observation is the
-closed, redacted [observation contract](observation.md), retaining original span/
+closed [observation contract](observation.md), retaining original span/
 trace/parent IDs, timestamps, recorded arguments/results/status and loss accounting.
 instrumentation contains only framework and status (`application_owned`,
 `kuma_enabled`, `kuma_reused` or `external_binding_unverified`).
@@ -341,37 +519,43 @@ capture is exportable, but Judge preparation refuses oversize input rather than
 silently shortening it. Retained history is owned by the local user.
 
 External directory separation is not a process sandbox; an Agent with the same OS
-permissions may still access it. Recognized-secret redaction and existing whole-
-field omission apply before saving/submission, not a guarantee of detecting every
-unknown secret format. User-owned exporters preserve their independent egress
+permissions may still access it. This collection path does not run a built-in
+secret/PII scan; only your mask and block choices transform/exclude content, while
+size/topology rules may omit unavailable evidence with gaps. Raw remote processing
+requires separate explicit intent or matching new browser consent. User-owned exporters preserve their independent egress
 behavior. No capture content or raw native errors are printed in CLI summaries.
 Context loss, hidden/unrecorded bodies, filtered fields and sampling are not proof
 that an Agent avoided tools or succeeded. Review the recorded scope and gaps.
 
-## Explicit original content
+## Local retention versus explicit remote original content
 
-KUMA 0.7.0 adds a per-operation raw-content option. This minor-version feature
-requires a deliberate upgrade; it does not automatically install or interrupt an
-Agent. The default remains protected: recognized sensitive values are redacted,
-preserving safe structure and recorded gaps. To retain bounded, allowlisted original
-values, opt out **before capture starts**:
+Historical official0.7.0 through0.7.5 collection used protected defaults and an
+explicit raw opt-out. That is **not** the current source candidate's collection
+default: capture/observe/wrapper accept None (default) or False and retain content
+subject to mask/block and structural limits; True raises a migration error before
+retention. Local export/save/ATIF/prepare inherit the stored marker when omitted.
+
+Remote low-level workspace operations and `judge_capture` keep their independent
+strict-Boolean policy: default True protects/rejects raw input, and False explicitly
+permits originals for that operation. For example:
 
 ```python
 from kuma import capture, judge_capture
 
-with capture(task, framework="langgraph", redact_sensitive=False) as recorded:
+with capture(task, framework="langgraph", auto_upload=False) as recorded:
     answer = my_agent.invoke({"messages": [("user", task)]})
 
-document = recorded.export(redact_sensitive=False)
+document = recorded.export()  # Inherits the raw marker; no second filter.
 review = judge_capture(recorded.capture_id, redact_sensitive=False)
 ```
 
 The final line explicitly uploads and requests paid Judge. Original content can be
 saved as local plaintext, retained in private Core and sent to the configured model
 provider, including repair attempts. Only share content you are authorized to share.
-`redact_sensitive` accepts only a Boolean, defaults to `True`, and applies only to
-that operation. Each independent read, export, upload or Judge needs explicit `False`
-again. It is not a global setting or a tool exemption. Auth, owner, private-field,
+Remote `redact_sensitive` accepts only a Boolean, defaults to True, and applies
+only to that remote operation. Each independent remote raw read/export/upload/Judge
+needs False; local capture-derived operations instead inherit their saved marker.
+It is not a global setting or a tool exemption. Auth, owner, private-field,
 size, finite-JSON and charging boundaries stay unchanged.
 
 Each outer raw operation emits `kuma.RawContentWarning` before SDK retention,
@@ -380,34 +564,35 @@ duplicate it and no interactive confirmation is needed. Standard warning filters
 apply: warnings-as-errors stops before effects. An original Agent exception remains
 primary on exit. The SDK does not change the user's external exporters.
 
-Local raw wrappers carry `content_privacy: "raw"`. Default readers refuse them,
+Local raw wrappers carry `content_privacy: "raw"`. Local default readers inherit
+that marker; explicit protected reads and remote default reads refuse raw data,
 rather than silently changing retained bytes or hashes. Already-redacted or upstream-
 dropped data cannot be recovered; there is no raw shadow backup, and existing gaps
 remain truthful. Logs, exceptions and CLI summaries stay protected in both modes.
 
 ```sh
-kuma captures list --no-redact-sensitive
-kuma captures export cap_REPLACE_WITH_RECORDED_ID --output capture.json --no-redact-sensitive
+kuma captures list
+kuma captures export cap_REPLACE_WITH_RECORDED_ID --output capture.json
 kuma captures judge cap_REPLACE_WITH_RECORDED_ID --output review.json --no-redact-sensitive
 ```
 
 Warnings go to stderr; exported captures and saved reviews may contain originals.
 Media handling is independent (`--reject-media` selects legacy media rejection).
-Automatic keys include explicit raw policy; default and explicit `True` keep old keys.
+Remote automatic keys include explicit raw policy; remote default and explicit True keep old keys.
 A manual direct key cannot be recovered under a changed policy. Experiment parent
 seeds produce new child keys when policy changes, which may request new paid reviews.
 There is no automatic less-protective retry.
 
 ## Capture privacy and operation provenance
 
-By default, capture/trajectory review additionally redacts recognized email addresses, IPv4
-spellings and user-home paths before local persistence and review preparation.
-This matches the review service's known-PII boundary, not a promise to discover
-all personal data. Original Agent inputs and user exporters are not modified;
-ordinary source references and source fingerprints remain unchanged. Retained
-model/tool bodies expose `redacted` status and capture reasons, rather than
-pretending their original content was fully preserved. This does not change the
-privacy policy of ordinary Case/Run Evidence.
+Historical protected capture preparation used recognized email/IP/home-path and
+credential redaction. Current capture-derived local processing does not apply it
+implicitly, including after masking. A changed retained model/tool body uses the
+existing `redacted` status to indicate user transformation, not verified secret
+detection; missing data keeps honest gaps. Original Agent/provider requests and
+user exporters are unchanged. Separate protected remote and classic Case/Run
+Evidence paths retain their own scanners and admission rules; this change does
+not remove those shared protections or reinterpret historical protected bytes.
 
 For the supported KUMA-managed LangChain integration, callback `run_type` from
 the exact same run/span supplies operation identity when native

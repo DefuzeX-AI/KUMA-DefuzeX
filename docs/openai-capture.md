@@ -16,7 +16,8 @@ with OpenAI() as client:  # Original OPENAI_API_KEY/base_url/model behavior.
 
 The provider call is yours and may incur its normal cost. KUMA never runs Judge
 automatically. Capture saves locally first; an explicitly approved browser profile
-can then enable redacted upload for this and ordinary capture. Without that consent
+can then enable upload for this and ordinary capture under its explicitly approved
+content policy. Without that consent
 it remains local-only; pass auto_upload=False to disable this scope. See
 [browser login](browser-login.md). Inspect upload_status/error separately from
 `session.persistence_status`, `persistence_error`, and exported observation
@@ -50,8 +51,13 @@ are tested with real OpenAI clients/parsers and deterministic HTTP substitutes.
 Use upstream stream context managers or close/aclose in finally. KUMA does not
 consume or close streams for you, replace response types, or add request retries.
 Keep stream consumption inside the capture. Early close/cancellation can leave
-an upstream span unfinished; the observation records a window gap/zero-span
-diagnostic, **not** a complete answer. An exception or cancellation propagates
+an upstream span unfinished or retain only part of its output. Capture status
+describes observed collection losses, not proof that a model finished its answer;
+an ended span with a recorded body need not contain a completion marker.
+Explicit Chat streaming chunks without terminal choice evidence now carry
+`trace_model_completion_unconfirmed`, retaining the partial body. This diagnostic
+is computed before user masking and does not claim provider failure.
+An exception or cancellation propagates
 unchanged; no automatic Judge or paid replay follows. Other upstream endpoints
 may still be callable through inheritance, but their capture is not promised.
 
@@ -83,17 +89,26 @@ token total or missing model output is invented.
 
 ## Privacy and recovery
 
-Default redaction applies to KUMA capture data, not the request sent to your chosen
-provider. KUMA does not copy constructor credentials/headers into its capture.
+The optional `mask_spans` hook transforms KUMA's retained span data, never the
+request sent to your chosen provider. KUMA does not copy constructor credentials/headers into its capture.
 Sensitive data intentionally present in prompts is still sent to the provider by
 your original call. Existing size/depth limits and transparent loss accounting
 apply; bounded capture is not a guarantee that every visible activity survives.
 
-`client.capture(task, redact_sensitive=False)` emits RawContentWarning before raw
-retention/local plaintext persistence. Later `session.export(redact_sensitive=False)`
-and `capture_to_atif(..., redact_sensitive=False)` also require explicit opt-out.
-Previously redacted data cannot be recovered. Raw captures never auto-upload.
-No implicit remote raw opt-out or Judge is added. Agent failures win over save failures; inspect
+`client.capture(task, name="local label", mask_spans=hook)` uses the same session
+and finalizer as ordinary capture. The optional name is transient, not task or
+Agent identity. The synchronous hook receives immutable snapshots once collection
+stops; async capture runs it off the event loop and cancellation vetoes publication.
+See [masking and lifecycle](capture-lifecycle.md#user-selected-local-content-rules)
+for sparse patches, integrity checks and fail-closed behavior.
+
+`client.capture(task)` retains content except for the optional hook and `@block`,
+with a warning before retention/local plaintext persistence. Export and local ATIF
+inherit the stored marker without repeated flags. Built-in collection redaction is
+retired; explicit True raises a migration error. Previously removed data cannot be
+recovered. Automatic raw upload requires new `user_rules_v1` browser consent;
+old consent and manual keys do not suffice. No automatic Judge is added.
+Agent failures win over save failures; inspect
 the persistence fields and recover `session.export()` when available. Raw/media
 read and upload restrictions remain the existing separate APIs' responsibility.
 

@@ -8,7 +8,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..repository.privacy import scan_sensitive_text
-from .trace_model_content import MODEL_OPERATIONS, map_model_content, model_source_keys
+from .trace_model_content import (
+    MODEL_OPERATIONS,
+    completion_unconfirmed,
+    genai_completion_unconfirmed,
+    map_model_content,
+    model_source_keys,
+)
 from .trace_semantics import observed_operation, semantic_key
 from .trace_tool_content import (
     TOOL_CONTENT_KEYS,
@@ -199,6 +205,7 @@ def _safe_attributes(
     tool_content_status: dict[str, str] | None = None,
     managed_keys: set[str] | None = None,
     redact_sensitive: bool = True,
+    rich_capture: bool = False,
 ) -> tuple[dict[str, Any], int, bool, set[str]]:
     """Filter all observed attributes before bounding retained allowlisted values.
 
@@ -248,6 +255,7 @@ def _safe_attributes(
             retain=len(result) < limits.max_attributes,
             tool_content_status=tool_content_status,
             redact_sensitive=redact_sensitive,
+            rich_capture=rich_capture,
         )
         dropped += item_dropped
         reasons.update(item_reasons)
@@ -318,6 +326,7 @@ def _safe_attribute(
     retain: bool,
     tool_content_status: dict[str, str] | None = None,
     redact_sensitive: bool = True,
+    rich_capture: bool = False,
 ) -> tuple[str | None, Any | None, bool, int, set[str]]:
     """Classify and optionally retain one attribute without exposing raw values.
 
@@ -328,7 +337,14 @@ def _safe_attribute(
     key = _normalized_attribute_key(raw_key)
     if key is None:
         return None, None, True, 1, {"trace_attribute_invalid"}
-    if not attribute_key_allowed(key, resource=resource):
+    if rich_capture and not resource:
+        from ..capture_attributes import valid_key
+
+        if not valid_key(raw_key):
+            return None, None, True, 1, {"trace_attribute_invalid"}
+    if not (rich_capture and not resource) and not attribute_key_allowed(
+        key, resource=resource
+    ):
         reason = (
             "trace_attribute_filtered"
             if _private_attribute_key(key)
@@ -349,6 +365,31 @@ def _safe_attribute(
         return None, None, True, 1, {"trace_attribute_limit"}
     if key in TOOL_METADATA_KEYS and not isinstance(raw_value, str):
         return None, None, False, 1, {"trace_attribute_invalid"}
+    return _attribute_value(
+        key, raw_value, limits, redact_sensitive, rich_capture and not resource
+    )
+
+
+def _attribute_value(
+    key: str,
+    raw_value: Any,
+    limits: TraceEvidenceLimits,
+    redact_sensitive: bool,
+    rich_capture: bool,
+) -> tuple[str | None, Any | None, bool, int, set[str]]:
+    """Bound an admitted raw-body or ordinary value without cutting a whole body."""
+    if rich_capture:
+        from ..capture_attributes import body_key, body_value, ordinary_value
+
+        if body_key(key):
+            try:
+                return key, body_value(raw_value), False, 0, set()
+            except ValueError:
+                return None, None, True, 1, {"trace_attribute_limit"}
+            except Exception:
+                return None, None, False, 1, {"trace_attribute_invalid"}
+        if not ordinary_value(raw_value):
+            return None, None, False, 1, {"trace_attribute_invalid"}
     try:
         value, value_truncated, value_dropped, value_reasons = _safe_value_with_drops(
             raw_value, limits.max_text_length, redact_sensitive=redact_sensitive
@@ -681,8 +722,33 @@ def _map_scope(
     )
 
 
+def _mapped_model_content(
+    attributes: Mapping, operation: str, redact_sensitive: bool
+) -> tuple:
+    """Normalize source content and diagnose explicit stream termination before masking."""
+    content, drops, reasons = map_model_content(
+        attributes, redact_sensitive=redact_sensitive
+    )
+    if operation == "chat" and completion_unconfirmed(content):
+        reasons.add("trace_model_completion_unconfirmed")
+    return content, drops, reasons
+
+
+def _native_completion_reasons(attributes: Mapping, scope: Mapping) -> set[str]:
+    """Record source-bound termination uncertainty before any user masking."""
+    return (
+        {"trace_model_completion_unconfirmed"}
+        if genai_completion_unconfirmed(attributes, scope)
+        else set()
+    )
+
+
 def map_span(
-    span: Any, limits: TraceEvidenceLimits, *, redact_sensitive: bool = True
+    span: Any,
+    limits: TraceEvidenceLimits,
+    *,
+    redact_sensitive: bool = True,
+    rich_capture: bool = False,
 ) -> tuple[dict[str, Any], int, bool, set[str]]:
     """Convert an ended OTel span into bounded, privacy-filtered observations.
 
@@ -731,10 +797,15 @@ def map_span(
         tool_content_status=tool_status,
         managed_keys=model_keys,
         redact_sensitive=redact_sensitive,
+        rich_capture=rich_capture,
     )
+    scope, scope_truncated, scope_reasons = _map_scope(
+        span, limits, redact_sensitive=redact_sensitive
+    )
+    reasons.update(_native_completion_reasons(span_attributes, scope))
     if model_keys is not None:
-        content, model_drops, model_reasons = map_model_content(
-            span_attributes, redact_sensitive=redact_sensitive
+        content, model_drops, model_reasons = _mapped_model_content(
+            span_attributes, operation, redact_sensitive
         )
         mapped["model_content"] = content
         dropped += model_drops
@@ -758,9 +829,6 @@ def map_span(
         reasons.add("trace_attribute_invalid")
     resource, resource_dropped, resource_truncated, resource_reasons = _safe_attributes(
         resource_attributes, limits, resource=True, redact_sensitive=redact_sensitive
-    )
-    scope, scope_truncated, scope_reasons = _map_scope(
-        span, limits, redact_sensitive=redact_sensitive
     )
     reasons.update(core_reasons)
     reasons.update(source_reasons)

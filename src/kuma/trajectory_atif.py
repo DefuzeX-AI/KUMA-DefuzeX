@@ -11,7 +11,12 @@ from .capture_privacy import redact_capture_json
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory import prepare_review
-from .trajectory_privacy import LOCAL_WARNING, privacy_operation
+from .trajectory_privacy import (
+    LOCAL_WARNING,
+    capture_atif_policy,
+    capture_operation,
+    privacy_operation,
+)
 
 ATIF_VERSIONS = tuple(f"ATIF-v1.{minor}" for minor in range(9))
 
@@ -211,7 +216,7 @@ def _node(node: Any, *, embedded: bool) -> None:
         ids.add(step["step_id"])
 
 
-@privacy_operation(LOCAL_WARNING)
+@capture_operation(LOCAL_WARNING)
 def prepare_atif(
     task: str,
     document: Mapping[str, Any],
@@ -219,7 +224,7 @@ def prepare_atif(
     sample: str = "trajectory",
     tools: list[dict[str, Any]] | None = None,
     limitations: list[str] | tuple[str, ...] = (),
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
 ) -> dict[str, Any]:
     """Prepare ATIF as a normal public review bundle with exact source coordinates.
 
@@ -231,8 +236,9 @@ def prepare_atif(
         tools: Actual declared tools, None for unknown, empty list for explicitly no tools.
         limitations: Up to 32 caller-known capture limits. Format notes use remaining slots;
             Core independently preserves source-format and coordinate semantics.
-        redact_sensitive: Strict bool, default True. False retains raw bounded source
-            after warning, without recovering previously redacted content.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
         Existing v1 bundle usable with prepare_submission/upload, retaining redaction status.
         Source hash covers the actual selected source representation: sanitized by
@@ -245,6 +251,7 @@ def prepare_atif(
     """
     if not isinstance(limitations, (list, tuple)) or len(limitations) > 32:
         raise ValidationError("ATIF preparation accepts at most 32 caller limitations")
+    redact_sensitive = capture_atif_policy(document, redact_sensitive)
     events = atif_events(document, redact_sensitive=redact_sensitive)
     notes = [
         "ATIF record order is source traversal; timestamps do not imply cross-Agent causality.",

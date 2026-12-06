@@ -67,7 +67,12 @@ class ObservationBuffer:
     are never retained. Counters are capped at the existing wire maximum.
     """
 
-    def __init__(self, limits: Any, *, redact_sensitive: bool = True) -> None:
+    def __init__(
+        self,
+        limits: Any,
+        *,
+        redact_sensitive: bool = True,
+    ) -> None:
         """Initialize empty capture bounded by validated TraceEvidenceLimits.
 
         Args:
@@ -91,15 +96,18 @@ class ObservationBuffer:
     def add(self, span: Any) -> None:
         """Map one actual ended span; failures never retain provider error text.
 
-        Called inside the session lock. Mapping uses the canonical redactor and
-        allowlist, followed by review-specific known-PII projection before
-        retention. Sampling retains higher-priority boundaries, then budget
+        Called inside the session lock. Raw local mapping keeps bounded richer span
+        attributes; classic/protected, resource and event contracts stay unchanged.
+        Sampling retains higher-priority boundaries, then budget
         fitting omits optional model bodies before whole spans.
         """
         self.observed = min(999_999_999, self.observed + 1)
         try:
             mapped, drops, truncated, reasons = map_span(
-                span, self.limits, redact_sensitive=self.redact_sensitive
+                span,
+                self.limits,
+                redact_sensitive=self.redact_sensitive,
+                rich_capture=not self.redact_sensitive,
             )
             mapped, privacy_reasons = (
                 _redact_observed_span(mapped)

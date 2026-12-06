@@ -214,10 +214,10 @@ assert session.persistence_status=='saved'
                 storage_path=store,
             ) as recorded:
                 pass
-            self.assertNotIn(secret, json.dumps(recorded.export()))
-            self.assertIn(
-                "redacted", " ".join(recorded.export()["requirements"]["limitations"])
-            )
+            self.assertIn(secret, json.dumps(recorded.export()))
+            self.assertEqual(recorded.export()["content_privacy"], "raw")
+            with self.assertRaises(ValidationError):
+                recorded.export(redact_sensitive=True)
             output = root / "export.json"
             output.write_text("user data")
             with self.assertRaises(ConfigurationError):
@@ -352,8 +352,14 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
                 self.assertEqual(len(spans), count)
                 self.assertEqual(document["requirements"]["objective"], "Add 2 and 3.")
                 self.assertEqual(observation["execution_status"], "completed")
-                self.assertEqual(observation["capture_status"], "partial")
-                self.assertIn("trace_attribute_not_allowlisted", observation["reasons"])
+                if framework == "openai":
+                    self.assertEqual(observation["capture_status"], "partial")
+                    self.assertIn(
+                        "trace_attribute_not_allowlisted", observation["reasons"]
+                    )
+                else:
+                    self.assertEqual(observation["capture_status"], "complete")
+                    self.assertEqual(observation["reasons"], [])
                 identities = {(span["trace_id"], span["span_id"]) for span in spans}
                 for span in spans:
                     if span["parent_span_id"]:
@@ -401,6 +407,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
                 args = [
                     "judge",
                     identifier,
+                    "--no-redact-sensitive",
                     "--repo-path",
                     repo,
                     "--storage-path",
@@ -477,7 +484,26 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
     ):
         from langchain_core.tools import tool
 
+        from kuma.mask import MaskSpansResult, SpanPatch
+
         secret = "sk-" + "a" * 48
+
+        def selected_mask(*, params):
+            return MaskSpansResult(
+                {
+                    key: SpanPatch(
+                        set_attributes={
+                            name: {"ordinary": "safe", "api_key": "[user-masked]"}
+                            for name in (
+                                "gen_ai.tool.call.arguments",
+                                "gen_ai.tool.call.result",
+                            )
+                            if name in span.attributes
+                        }
+                    )
+                    for key, span in params.spans.items()
+                }
+            )
 
         @tool
         def inspect_config(value: dict) -> dict:
@@ -495,6 +521,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
                 framework="langchain",
                 repo_path=repo,
                 storage_path=store,
+                mask_spans=selected_mask,
             ) as recorded:
                 inspect_config.invoke(
                     {"value": {"api_key": secret, "ordinary": "safe"}}
@@ -654,6 +681,7 @@ class BrowserUploadTests(unittest.TestCase):
                 verification_uri=self.wire.VERIFY_URL,
                 expires_in=600,
                 interval=5,
+                content_policy="user_rules_v1",
             )
         if path.endswith(("/exchange/", "/ack/")):
             digest = (
@@ -675,6 +703,7 @@ class BrowserUploadTests(unittest.TestCase):
                 api_base_url=self.base,
                 scopes=self.wire.SCOPES,
                 auto_upload=True,
+                content_policy="user_rules_v1",
                 expires_at=(now + timedelta(days=15)).isoformat(),
                 delivery_expires_at=(now + timedelta(seconds=120)).isoformat(),
             )
@@ -682,7 +711,8 @@ class BrowserUploadTests(unittest.TestCase):
             self.assertEqual(
                 self.storage.LoginStore(pending=True).load()["state"], "delivered"
             )
-            return 200, {"status": "acknowledged"}
+            self.assertEqual(body["content_policy"], "user_rules_v1")
+            return 200, {"status": "acknowledged", "content_policy": "user_rules_v1"}
         if path.endswith("/logout/"):
             return 200, {"status": "revoked"}
         self.assertEqual(body["action"], "traces.import")

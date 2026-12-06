@@ -17,7 +17,7 @@ from .capture_store import validate_capture
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_atif import atif_events
-from .trajectory_privacy import LOCAL_WARNING, privacy_operation
+from .trajectory_privacy import LOCAL_WARNING, capture_operation, local_capture_policy
 
 _MODELS = {"chat", "text_completion"}
 
@@ -141,13 +141,13 @@ def _attach_tool(span: dict, proposals: dict, by_id: dict) -> bool:
     return True
 
 
-@privacy_operation(LOCAL_WARNING)
+@capture_operation(LOCAL_WARNING)
 def capture_to_atif(
     document: Mapping[str, Any],
     *,
     agent_name: str,
     agent_version: str,
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble a finalized local capture into detached ATIF-v1.8 JSON.
 
@@ -157,9 +157,9 @@ def capture_to_atif(
         agent_name: Required caller-declared Agent name, nonblank, at most 200 characters.
             It is labeled caller_declaration, not inferred from recorded model names.
         agent_version: Required caller-declared Agent version, same bounds as agent_name.
-        redact_sensitive: Strict bool, default True. Uses existing bounded redaction.
-            Marked raw captures require False; it warns before retaining originals.
-            Previously redacted bodies cannot be recovered.
+        redact_sensitive: None (default) or False retains content under user rules.
+            Omission inherits the stored privacy marker; True rejects raw input.
+            Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
         Plain ATIF-v1.8 dict usable with prepare_atif()/upload_atif(). One step per
         recorded chat/text_completion invocation with retained output, not per span.
@@ -190,8 +190,7 @@ def capture_to_atif(
         raise ValidationError(
             "Capture ATIF conversion requires a finalized capture object"
         )
-    if "content_privacy" in document and redact_sensitive:
-        raise ValidationError("Raw capture requires explicit redact_sensitive=False")
+    redact_sensitive = local_capture_policy(dict(document), redact_sensitive)
     clean, changed = _clean(dict(document), redact_sensitive)
     source = validate_capture(clean, redact_sensitive=redact_sensitive)
     agent = _agent(agent_name, agent_version, redact_sensitive)

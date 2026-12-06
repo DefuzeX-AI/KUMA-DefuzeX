@@ -7,7 +7,7 @@ import kuma
 
 
 def main() -> None:
-    """Record actual arithmetic tool spans, then print the redacted local timeline."""
+    """Record actual arithmetic tool spans, then print the local timeline."""
     provider = TracerProvider(resource=Resource({}), shutdown_on_exit=False)
     tracer = provider.get_tracer("local-example")
     with (

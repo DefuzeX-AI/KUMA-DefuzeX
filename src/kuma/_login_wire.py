@@ -16,6 +16,7 @@ from .errors import AuthenticationError, ProviderError
 API_BASE = "https://defuzex.ai/api/agentdefuze"
 VERIFY_URL = "https://defuzex.ai/sdk/authorize"
 SCOPES = ["sdk:read", "sdk:observe"]
+CONTENT_POLICY = "user_rules_v1"
 _ERRORS = {
     "authorization_conflict",
     "authorization_rate_limited",
@@ -65,15 +66,23 @@ def grant_id(value: object) -> str:
     return value
 
 
-def start_result(value: dict) -> dict:
+def start_result(value: dict, content_policy: str | None = None) -> dict:
     """Check the frozen start shape and trusted browser destination before opening it."""
-    if set(value) != {
+    fields = {
         "grant_id",
         "user_code",
         "verification_uri",
         "expires_in",
         "interval",
-    }:
+    }
+    if content_policy is not None:
+        if (
+            content_policy != CONTENT_POLICY
+            or value.get("content_policy") != content_policy
+        ):
+            raise invalid()
+        fields.add("content_policy")
+    if set(value) != fields:
         raise invalid()
     grant_id(value["grant_id"])
     if not isinstance(value["user_code"], str) or not re.fullmatch(
@@ -93,7 +102,9 @@ def start_result(value: dict) -> dict:
     return value
 
 
-def issued_result(value: dict, expected_grant: str) -> dict:
+def issued_result(
+    value: dict, expected_grant: str, content_policy: str | None = None
+) -> dict:
     """Check exact consent, credential and origin binding before durable secret storage."""
     from .config import validate_api_key
 
@@ -109,6 +120,13 @@ def issued_result(value: dict, expected_grant: str) -> dict:
         "auto_upload",
         "delivery_expires_at",
     }
+    if content_policy is not None:
+        if (
+            content_policy != CONTENT_POLICY
+            or value.get("content_policy") != content_policy
+        ):
+            raise invalid()
+        fields.add("content_policy")
     if (
         set(value) != fields
         or value["status"] != "issued"

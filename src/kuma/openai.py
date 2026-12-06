@@ -21,6 +21,7 @@ except ImportError:
 
 from .capture import CaptureSession, capture
 from .evidence.trace import TraceEvidenceLimits
+from .mask import MaskSpansHook
 
 
 class _CaptureClient:
@@ -31,12 +32,15 @@ class _CaptureClient:
         task: str,
         *,
         tracer_provider: Any = None,
+        instrumentation_backend: str | None = None,
         repo_path: str | os.PathLike = ".",
         storage_path: str | os.PathLike | None = None,
         tools: list[dict] | None = None,
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
-        redact_sensitive: bool = True,
+        redact_sensitive: bool | None = None,
+        name: str | None = None,
+        mask_spans: MaskSpansHook | None = None,
         auto_upload: bool | None = None,
         persist: str | None = None,
     ) -> CaptureSession:
@@ -44,9 +48,15 @@ class _CaptureClient:
 
         Args:
             task: Required original nonblank task, 1..12000 characters. Passed to
-                capture(), not to the provider; default redaction affects saved data only.
+                capture(), not to the provider; retained unchanged by the span-only hook.
             tracer_provider: Existing compatible OTel provider or None to reuse KUMA
                 wiring/global compatible provider. External hooks are never replaced.
+            instrumentation_backend: None inherits the selected backend or OpenInference;
+                openinference or genai selects the optional OpenAI hook. Newly owned
+                GenAI handlers default to SPAN_ONLY when the content environment
+                setting is absent; explicit NO_CONTENT and valid event/span modes
+                are respected. External hooks and process environment are unchanged;
+                an already active other backend is not replaced.
             repo_path: Existing workspace path, default current directory; never scanned.
             storage_path: Existing disjoint local parent, or None for ~/.kuma-captures.
                 Capture creates its managed subdirectory and saves on scope exit.
@@ -54,10 +64,14 @@ class _CaptureClient:
                 tools. Provider tools parameters are proposals, not executed tool evidence.
             requirements: Advanced v1 rules matching task or None; excludes tools.
             limits: TraceEvidenceLimits or None for existing bounded observation defaults.
-            redact_sensitive: Strict bool, default True. False warns before local raw
-                retention; cannot recover content redacted in an earlier capture.
+            redact_sensitive: None (default) or False retains content under user rules.
+                True is rejected before collection; built-in filtering is retired.
+                Local preservation warns; it never grants upload or paid-Judge consent.
+            name: Optional transient capture display label; no recorded span is renamed.
+            mask_spans: Optional synchronous span-only finalizer, passed to capture.
+                Task/rules and original provider requests are unchanged.
             auto_upload: Strict bool or None, default None follows acknowledged browser consent.
-                False disables; True does not grant consent. Raw captures never auto-upload.
+                False disables; True cannot grant missing user_rules_v1 upload consent.
             persist: None (default), local or upload_or_local. Either this parameter or
                 KUMA_CAPTURE_PERSIST=local disables automatic upload, even with True.
                 upload_or_local keeps ordinary consent/raw/auto_upload checks unchanged.
@@ -77,7 +91,7 @@ class _CaptureClient:
         Side Effects:
             Creation allocates local state and may emit RawContentWarning. Entry explicitly
             installs/reuses the existing process hook; exit saves locally before optional
-            consented redacted upload through the ordinary capture lifecycle. No automatic
+            consented retained-content upload through the ordinary capture lifecycle. No automatic
             Judge, provider request or client/stream close is performed here.
         Security/Privacy:
             A scope observes instrumented calls in its execution context, including ordinary
@@ -90,6 +104,7 @@ class _CaptureClient:
         return capture(
             task,
             framework="openai",
+            instrumentation_backend=instrumentation_backend,
             tracer_provider=tracer_provider,
             repo_path=repo_path,
             storage_path=storage_path,
@@ -97,6 +112,8 @@ class _CaptureClient:
             requirements=requirements,
             limits=limits,
             redact_sensitive=redact_sensitive,
+            name=name,
+            mask_spans=mask_spans,
             auto_upload=auto_upload,
             persist=persist,
         )

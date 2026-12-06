@@ -17,7 +17,11 @@ from kuma import capture
 
 
 def run_sample(
-    framework: str, repo_path: str, storage_path: str, *, redact_sensitive: bool = True
+    framework: str,
+    repo_path: str,
+    storage_path: str,
+    *,
+    redact_sensitive: bool | None = None,
 ) -> dict:
     """Capture actual model/tool callbacks without constructing synthetic OTel spans."""
     path = Path(__file__).with_name("instrumented_observation.py")
@@ -40,6 +44,7 @@ def run_sample(
             repo_path=repo_path,
             storage_path=storage_path,
             redact_sensitive=redact_sensitive,
+            auto_upload=False,
         ) as recorded,
     ):
         result = calls[framework]()
@@ -64,7 +69,7 @@ def main() -> None:
     parser.add_argument(
         "--no-redact-sensitive",
         action="store_true",
-        help="retain original bounded local content after a warning; later commands must opt out again",
+        help="explicitly retain local content (also the default); this example never uploads",
     )
     args = parser.parse_args()
     print(
@@ -73,7 +78,7 @@ def main() -> None:
                 args.framework,
                 args.repo_path,
                 args.storage_path,
-                redact_sensitive=not args.no_redact_sensitive,
+                redact_sensitive=False if args.no_redact_sensitive else None,
             )
         )
     )

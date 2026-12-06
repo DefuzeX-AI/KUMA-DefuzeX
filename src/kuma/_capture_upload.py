@@ -10,21 +10,11 @@ import time
 import warnings
 from contextlib import suppress
 
-from ._login_store import LoginStore, fingerprint
-from ._login_wire import API_BASE, timestamp
+from ._login_store import PROFILE_V2, LoginStore, fingerprint
+from ._login_wire import API_BASE, CONTENT_POLICY, timestamp
 from .errors import ConfigurationError, KumaError
+from .trajectory_privacy import capture_operation, warned_substep
 
-_FIELDS = {
-    "schema_version",
-    "revision",
-    "capture_id",
-    "binding",
-    "content_sha256",
-    "request_key",
-    "state",
-    "trace_id",
-    "error",
-}
 _STATES = {"prepared", "unknown", "uploaded", "failed", "blocked"}
 _ERRORS = {
     None,
@@ -33,6 +23,7 @@ _ERRORS = {
     "upload_auth_required",
     "workspace_storage_exceeded",
     "upload_conflict",
+    "upload_content_consent_required",
 }
 
 
@@ -49,7 +40,7 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
-def _consent() -> tuple[dict, str] | None:
+def _consent(*, raw: bool = False) -> tuple[dict, str] | None:
     """Require current resolved credential, approved origin and enabled acknowledgment."""
     from .config import resolve_api_key
 
@@ -62,6 +53,14 @@ def _consent() -> tuple[dict, str] | None:
         or not profile["auto_upload"]
     ):
         return None
+    if raw and (
+        profile["schema_version"] != PROFILE_V2
+        or profile.get("content_policy") != CONTENT_POLICY
+    ):
+        raise ConfigurationError(
+            "Run kuma login --new to approve user-rules content upload",
+            code="upload_content_consent_required",
+        )
     if timestamp(profile["expires_at"]) <= time.time():
         raise ConfigurationError(
             "Browser authorization expired", code="upload_auth_required"
@@ -78,11 +77,26 @@ def _consent() -> tuple[dict, str] | None:
     return profile, key
 
 
+def _binding(profile: dict, raw: bool) -> str:
+    """Keep legacy binding bytes; bind new raw scope to its exact acknowledged grant."""
+    value = {
+        k: profile[k]
+        for k in ("api_base_url", "account_id", "key_id", "credential_sha256")
+    }
+    if raw:
+        value.update(
+            content_policy=profile["content_policy"],
+            grant_id=profile["grant_id"],
+            redact_sensitive=False,
+        )
+    return _digest(value)
+
+
 def _checked(value: dict, expected: dict) -> dict:
     """Reject forged/future or differently bound local recovery records before HTTP."""
     if (
-        set(value) != _FIELDS
-        or value["schema_version"] != "kuma.capture_upload.v1"
+        set(value) != set(expected)
+        or value["schema_version"] != expected["schema_version"]
         or type(value["revision"]) is not int
         or value["revision"] < 0
     ):
@@ -98,6 +112,14 @@ def _checked(value: dict, expected: dict) -> dict:
             raise ConfigurationError(
                 "Upload recovery binding changed", code="upload_conflict"
             )
+    if expected["schema_version"] == "kuma.capture_upload.v2" and (
+        value["content_policy"] != expected["content_policy"]
+        or value["grant_id"] != expected["grant_id"]
+        or value["redact_sensitive"] is not False
+    ):
+        raise ConfigurationError(
+            "Upload recovery scope changed", code="upload_conflict"
+        )
     import re
 
     if value["state"] == "uploaded":
@@ -119,30 +141,27 @@ def _prepare(session):
     from ._experiment_files import ProgressFile
     from .trajectory_capture import prepare_observation
 
-    if not session._redact_sensitive:
-        session.upload_status = "blocked"
-        session.upload_error = "raw_auto_upload_disabled"
-        return None
+    raw = not session._redact_sensitive
     if not session._document["observation"]["spans"]:
         session.upload_status = "blocked"
         session.upload_error = "empty_capture"
         return None
-    consent = _consent()
+    consent = _consent(raw=raw)
     if consent is None:
-        session.upload_status = "disabled"
-        if session._auto_upload is True:
-            session.upload_error = "login_consent_required"
+        session.upload_status = "blocked" if raw else "disabled"
+        if raw or session._auto_upload is True:
+            session.upload_error = (
+                "upload_content_consent_required" if raw else "login_consent_required"
+            )
         return None
     profile, key = consent
-    submission = prepare_observation(
-        session._document["observation"], session._document["requirements"]
-    )
-    binding = _digest(
-        {
-            k: profile[k]
-            for k in ("api_base_url", "account_id", "key_id", "credential_sha256")
-        }
-    )
+    with warned_substep():
+        submission = prepare_observation(
+            session._document["observation"],
+            session._document["requirements"],
+            redact_sensitive=not raw,
+        )
+    binding = _binding(profile, raw)
     body_hash = _digest(submission)
     request_key = "capture-upload-" + _digest([session.capture_id, binding, body_hash])
     store = ProgressFile(session._directory / (session.capture_id + ".upload.json"))
@@ -157,6 +176,13 @@ def _prepare(session):
         "trace_id": None,
         "error": None,
     }
+    if raw:
+        expected.update(
+            schema_version="kuma.capture_upload.v2",
+            content_policy=CONTENT_POLICY,
+            grant_id=profile["grant_id"],
+            redact_sensitive=False,
+        )
     record = store.load()
     if record is None:
         store.save(expected, None)
@@ -182,26 +208,26 @@ def _send(prepared):
     from .client import KumaClient
 
     _, record, submission, key = prepared
-    current = _consent()
+    raw = record.get("redact_sensitive") is False
+    current = _consent(raw=raw)
     if (
         current is None
         or current[1] != key
-        or _digest(
-            {
-                k: current[0][k]
-                for k in ("api_base_url", "account_id", "key_id", "credential_sha256")
-            }
-        )
-        != record["binding"]
+        or _binding(current[0], raw) != record["binding"]
     ):
         raise ConfigurationError(
             "Upload consent changed before dispatch", code="upload_conflict"
         )
-    return (
-        KumaClient(api_key=key, base_url=API_BASE, timeout=15)
-        .trajectory(timeout=15)
-        .upload(submission, idempotency_key=record["request_key"])
-    )
+    with warned_substep():
+        return (
+            KumaClient(api_key=key, base_url=API_BASE, timeout=15)
+            .trajectory(timeout=15)
+            .upload(
+                submission,
+                idempotency_key=record["request_key"],
+                redact_sensitive=not raw,
+            )
+        )
 
 
 def _finish(session, prepared, response):
@@ -293,13 +319,16 @@ async def upload_async(session, *, cancelling: bool = False) -> None:
         _failure(session, exc, prepared)
 
 
+@capture_operation(
+    "Selected local capture content may be uploaded under acknowledged browser consent."
+)
 def upload_capture(
     identifier: str,
     *,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
 ) -> dict:
-    """Explicitly resume one saved redacted task capture using its original consent binding.
+    """Explicitly upload or resume one selected saved capture under matching consent.
 
     Args:
         identifier: Existing cap_ ID, never a path or external URL.
@@ -308,7 +337,8 @@ def upload_capture(
     Returns:
         Safe upload_status, upload_error and uploaded_trace_id; failures retain local data.
     Raises:
-        KumaError: Invalid, raw or unreadable capture before dispatch.
+        KumaError: Invalid or unreadable capture before dispatch. Missing new raw
+            consent returns a blocked result; use login --new, never a local toggle.
     Side Effects:
         Reads the saved capture and consent, updates a nonsecret sidecar and attempts
         at most one identical trajectory import. No browser, paid Judge or new identity.
@@ -320,20 +350,12 @@ def upload_capture(
     document, directory = load_capture(
         identifier, repo_path=repo_path, storage_path=storage_path
     )
-    if (
-        document.get("content_privacy") == "raw"
-        or document["observation"].get("content_privacy") == "raw"
-    ):
-        raise ConfigurationError(
-            "Raw captures cannot use automatic upload recovery",
-            code="raw_auto_upload_disabled",
-        )
     session = SimpleNamespace(
         _document=document,
         _directory=directory,
         capture_id=identifier,
         _auto_upload=True,
-        _redact_sensitive=True,
+        _redact_sensitive=document.get("content_privacy") != "raw",
         persistence_status="saved",
         upload_status="disabled",
         upload_error=None,
