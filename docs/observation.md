@@ -3,6 +3,10 @@
 Optional [cloud storage](cloud-observations.md) requires a separate explicit
 call. `observe()` and `export()` never upload automatically.
 
+The current source candidate retains content by default and exposes `mask_spans`
+and `@block`. These unpublished changes are not in official0.7.5; its historical
+protected defaults must not be confused with the source behavior described below.
+
 For pinned, executable OpenAI/LangChain/LangGraph examples with network disabled,
 see [instrumented examples](instrumentation-examples.md).
 
@@ -35,7 +39,7 @@ with kuma.observe(external_run_id="job-42") as observed:
     result = my_agent.run("your task")
 
 print(observed.render_text())
-export = observed.export()  # detached, redacted plain JSON
+export = observed.export()  # Detached JSON, retaining the stored privacy marker.
 observed.save("observation.json", root=".")  # explicit; new file only
 ```
 
@@ -55,6 +59,8 @@ frameworks or every instrumentation version are supported.
 | `external_run_id` | `None` | Optional caller-owned correlation ID, 1-128 ASCII characters: initial letter/digit, then letters/digits/`.`/`_`/`:`/`-`. Not an authorization token; sensitive IDs are rejected. |
 | `external_invocation_id` | `None` | Optional invocation ID with the same constraints, independent of the run label. |
 | `limits` | `TraceEvidenceLimits()` | Existing bounded Trace policy. Observation requires at least 2048 total bytes; additionally caps the entire export at 5 MiB and 10000 retained spans. Default retained-span cap is 200. |
+| `mask_spans` | `None` | Optional synchronous sparse span hook, finalized once before export/save; see [mask contract](capture-lifecycle.md#user-selected-local-content-rules). No hook means no content masking. |
+| `redact_sensitive` | `None` | None or False retains content under mask/block and structural limits. True is rejected before collection. Local derivation inherits the saved marker; no remote consent is granted. |
 
 `observe` returns a one-shot `ObservationSession` supporting `with` and `async with`.
 After exit:
@@ -88,11 +94,12 @@ network I/O and remain wholly user-owned. One inert reusable processor remains
 attached per provider because OTel has no public detach operation; session
 registrations are removed at exit. KUMA installs no background worker or exporter.
 
-Canonical Trace allowlists, sensitive-data redaction, JSON validation and body
-bounds apply. Safe recorded model/tool bodies may be retained, not arbitrary raw
-logs, credentials, repository content, hidden reasoning or invented tool calls.
-Redaction is best-effort recognition, not a guarantee against every unknown secret
-format. Review the export before sharing it. Optional model fields are omitted
+New observation collection does not run the built-in credential/PII redactor.
+Only the caller's span mask and `@block` transform/exclude observed content;
+finite JSON, body/aggregate limits and source identities remain enforced. Raw span
+attributes can be richer; resource/event and classic/protected/cloud rules remain
+separate. No file scan, hidden reasoning or unobserved tool execution is invented.
+Review retained content before sharing it. Optional model fields are omitted
 whole under budget pressure before removing spans; no body is partially truncated.
 Sampling, filtered attributes, unavailable bodies and incomplete topology remain
 visible in `reasons`, `capture_summary`, `dropped_count` and `truncated`.
@@ -124,16 +131,21 @@ The closed `kuma.observation.v1` object contains:
 | `reasons` | Sorted existing stable Trace gap/reduction reasons. |
 | `dropped_count` | Nonnegative bounded aggregate loss count. |
 | `truncated` | Whether span-side truncation/loss was observed; body field statuses independently describe omissions/redaction. |
+| `content_privacy` | Literal `raw` on new retained-content observations; absent on historical protected objects. Local default export/save inherits this marker without re-filtering. |
 
 Canonical export uses sorted keys, compact JSON, ASCII escaping and finite values.
-Cloud history is a separate explicit feature; this local API never uploads on exit.
+Cloud history is a separate explicit protected feature; it does not gain raw
+permission from this local marker or mask. This local API never uploads on exit.
 
-## Offline example
+## Offline verification
 
-From a source checkout with the optional OTel dependencies installed:
+From the SDK source checkout with test dependencies installed:
 
 ```bash
-python examples/local_observation.py
+PYTHONPATH=src KUMA_DISABLE_UPDATE_CHECK=1 python -m unittest tests.test_observation -v
+PYTHONPATH=src KUMA_DISABLE_UPDATE_CHECK=1 python examples/local_observation.py
 ```
 
-The example uses real local spans and temporary files, not Backend or model services.
+Tests use real OTel span lifecycles and temporary local files, forbidding outbound
+socket connections during observation. Windows event-loop wakeup sockets are
+initialized before this assertion; no Backend/Core/model service is contacted.

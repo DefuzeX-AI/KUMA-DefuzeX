@@ -142,6 +142,23 @@ def metadata_only(value: Any) -> bool:
     )
 
 
+def _message_proposals(message: dict) -> Any:
+    """Collect observed OI/GenAI proposals without inferring execution."""
+    candidates = message.get("tool_calls", [])
+    if message.get("type") == "function_call":
+        return [message]
+    if isinstance(message.get("parts"), list) and isinstance(candidates, list):
+        return [
+            *candidates,
+            *(
+                part
+                for part in message["parts"]
+                if isinstance(part, dict) and part.get("type") == "tool_call"
+            ),
+        ]
+    return candidates
+
+
 def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
     """Render one recorded inference, retaining unsupported results as canonical JSON.
 
@@ -157,9 +174,7 @@ def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
         messages = _indexed(value)
     proposals, reasons = [], []
     for message in messages or []:
-        candidates = message.get("tool_calls", [])
-        if message.get("type") == "function_call":
-            candidates = [message]
+        candidates = _message_proposals(message)
         if not isinstance(candidates, list):
             reasons.append("unmapped_tool_proposal")
             continue

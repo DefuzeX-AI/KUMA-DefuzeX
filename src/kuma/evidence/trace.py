@@ -23,6 +23,9 @@ from .trace_model_content import omit_largest_model_body
 
 _CAPTURE_REASONS = frozenset(
     {
+        "user_blocked",
+        "trace_mask_applied",
+        "trace_model_completion_unconfirmed",
         "trace_attribute_filtered",
         "trace_attribute_invalid",
         "trace_attribute_limit",
@@ -132,7 +135,7 @@ class TraceEvidenceLimits:
     """
 
     max_spans: int = 200
-    max_attributes: int = 32
+    max_attributes: int = 128
     max_events_per_span: int = 20
     max_text_length: int = 256
     max_total_bytes: int = 8 * 1024 * 1024

@@ -9,10 +9,11 @@ import re
 from pathlib import Path
 
 from ._login_permissions import check_private
-from ._login_wire import API_BASE, SCOPES, grant_id, timestamp
+from ._login_wire import API_BASE, CONTENT_POLICY, SCOPES, grant_id, timestamp
 from .errors import ConfigurationError, KumaError
 
 SERVICE = "kuma.browser-login.v1"
+PROFILE_V2 = "kuma.browser-login.v2"
 _NATIVE = {
     "keyring.backends.Windows.WinVaultKeyring",
     "keyring.backends.macOS.Keyring",
@@ -177,10 +178,16 @@ def _identity(value: dict) -> None:
 def checked(value: object) -> dict:
     """Reject malformed/future local profiles before selecting a key or consent."""
     try:
-        if not isinstance(value, dict) or set(value) != FIELDS:
+        if not isinstance(value, dict):
+            raise ValueError
+        version = value.get("schema_version")
+        expected = FIELDS | ({"content_policy"} if version == PROFILE_V2 else set())
+        if set(value) != expected or (
+            version == PROFILE_V2 and value["content_policy"] != CONTENT_POLICY
+        ):
             raise ValueError
         if (
-            value["schema_version"] != SERVICE
+            version not in {SERVICE, PROFILE_V2}
             or type(value["revision"]) is not int
             or not 0 <= value["revision"] < 2**63
         ):

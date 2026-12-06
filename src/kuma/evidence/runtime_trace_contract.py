@@ -74,14 +74,40 @@ def _identifier(value: Any, width: int) -> bool:
     )
 
 
-def _attributes(value: Any, *, resource: bool = False, tool: bool = False) -> None:
+def _attributes(
+    value: Any,
+    *,
+    resource: bool = False,
+    tool: bool = False,
+    rich_capture: bool = False,
+) -> None:
     """Check the existing allowlist and safe values; tool JSON has its own bound."""
     from .runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES
     from .trace_mapping import attribute_key_allowed
 
     _require(isinstance(value, Mapping))
     for key, child in value.items():
-        _require(isinstance(key, str) and attribute_key_allowed(key, resource=resource))
+        if rich_capture and not resource:
+            from ..capture_attributes import (
+                body_key,
+                body_value,
+                ordinary_value,
+                valid_key,
+            )
+
+            _require(valid_key(key))
+            if key not in TOOL_CONTENT_KEYS:
+                if body_key(key):
+                    body_value(child)
+                else:
+                    _require(ordinary_value(child))
+                if key in TOOL_METADATA_KEYS:
+                    _require(tool and isinstance(child, str))
+                continue
+        else:
+            _require(
+                isinstance(key, str) and attribute_key_allowed(key, resource=resource)
+            )
         if key in TOOL_CONTENT_KEYS:
             _require(tool and not resource)
             plain = _plain_json(child)
@@ -99,7 +125,9 @@ def _attributes(value: Any, *, resource: bool = False, tool: bool = False) -> No
                 _require(tool and isinstance(child, str))
 
 
-def _span(value: Any, *, redact_sensitive: bool = True) -> None:
+def _span(
+    value: Any, *, redact_sensitive: bool = True, rich_capture: bool = False
+) -> None:
     """Validate normalized span identity, timing, real links and tool field states.
 
     Args:
@@ -145,7 +173,11 @@ def _span(value: Any, *, redact_sensitive: bool = True) -> None:
         value["end_time_unix_nano"] - value["start_time_unix_nano"]
         == value["duration_nano"]
     )
-    _attributes(value["attributes"], tool=tool)
+    _attributes(
+        value["attributes"],
+        tool=tool,
+        rich_capture=rich_capture and not redact_sensitive,
+    )
     _attributes(value["resource"], resource=True)
     _require(
         isinstance(value["scope"], Mapping)

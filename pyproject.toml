@@ -43,6 +43,33 @@ capture-langchain = [
     "openinference-instrumentation-langchain>=0.1.76,<0.2",
     "opentelemetry-sdk>=1.30,<2",
 ]
+capture-genai-openai = [
+    "openai>=3.16.2,<4",
+    "opentelemetry-instrumentation-genai-openai==1.3b0",
+    "opentelemetry-util-genai==1.3b0",
+    "opentelemetry-sdk>=1.43,<2",
+]
+capture-genai-anthropic = [
+    "anthropic>=0.51.0,<1",
+    "opentelemetry-instrumentation-genai-anthropic==1.3b0",
+    "opentelemetry-util-genai==1.3b0",
+    "opentelemetry-sdk>=1.43,<2",
+]
+capture-genai-langchain = [
+    "langchain>=1.4.3,<2",
+    "langchain-core>=1.6.3,<2",
+    "opentelemetry-instrumentation-genai-langchain==1.3b0",
+    "opentelemetry-util-genai==1.3b0",
+    "opentelemetry-sdk>=1.43,<2",
+]
+capture-genai-langgraph = [
+    "langgraph>=1.2.11,<2",
+    "langchain>=1.4.3,<2",
+    "langchain-core>=1.6.3,<2",
+    "opentelemetry-instrumentation-genai-langchain==1.3b0",
+    "opentelemetry-util-genai==1.3b0",
+    "opentelemetry-sdk>=1.43,<2",
+]
 capture-langgraph = [
     "langgraph>=1.2.11,<2",
     "langchain-core>=1.6.3,<2",
@@ -70,7 +97,7 @@ kuma = "kuma.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-kuma = ["py.typed"]
+kuma = ["py.typed", "vendor_genai/LICENSE", "vendor_genai/NOTICE", "vendor_genai/README.md"]
 
 [tool.setuptools.dynamic]
 version = { attr = "kuma._version.__version__" }

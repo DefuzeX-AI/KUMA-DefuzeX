@@ -87,6 +87,38 @@ class ModelContentBoundaryTests(unittest.TestCase):
 
 
 class CaptureBoundaryTests(unittest.TestCase):
+    def test_retained_protected_serializer_is_not_a_new_collection_mode(self):
+        protected = copy.deepcopy(self.document)
+        protected.pop("content_privacy")
+        protected["observation"].pop("content_privacy")
+        profile = core._profile("api_key=sk-" + "a" * 48, None, None)
+        self.assertIn("redacted", " ".join(profile["limitations"]))
+        with self.assertRaises(ValidationError):
+            core._review_inputs(protected, None, None)
+        # Exercise the retained serializer with a historical protected observation.
+        # This is deliberately not a public capture(redact_sensitive=True) call.
+        session = capture("Inspect the object.", **self.options)
+        session._state = "active"
+        session._redact_sensitive = True
+        session._directory = self.directory
+        session._instrumentation = protected["instrumentation"]
+        session._observation = SimpleNamespace(
+            __exit__=lambda *args: False,
+            export=lambda **kwargs: protected["observation"],
+        )
+        self.assertFalse(session._finalize(None, None, None))
+        self.assertEqual(session.persistence_status, "saved")
+        self.assertNotIn("content_privacy", session.export())
+        old = json.loads(
+            (
+                Path(__file__).parent / "fixtures/trajectory/capture_atif_071.json"
+            ).read_text(encoding="utf-8")
+        )
+        _, key = core._review_inputs(old, None, None, accept_media_omission=False)
+        self.assertEqual(
+            key, core._review_inputs(old, None, None, accept_media_omission=False)[1]
+        )
+
     def test_media_mode_rejects_coercion_before_capture_or_transport(self):
         for value in (None, 0, 1, "true"):
             with self.subTest(value=value), self.assertRaises(ValidationError):
@@ -124,8 +156,9 @@ class CaptureBoundaryTests(unittest.TestCase):
                 pass
         self.assertEqual(len(notices), 1)
         self.assertNotIn("synthetic@example.invalid", str(notices[0].message))
+        self.assertEqual(session.export()["content_privacy"], "raw")
         with self.assertRaises(ValidationError):
-            session.export()
+            session.export(redact_sensitive=True)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RawContentWarning)
             raw = session.export(redact_sensitive=False)
@@ -142,7 +175,7 @@ class CaptureBoundaryTests(unittest.TestCase):
             forged["content_privacy"] = "protected"
             with self.assertRaises(ValidationError):
                 validate_capture(forged, redact_sensitive=False)
-            for flag in (None, 0, "false"):
+            for flag in (True, 0, "false"):
                 with self.subTest(flag=flag), self.assertRaises(ValidationError):
                     capture("Inspect", redact_sensitive=flag, **self.options)
             _, key = core._review_inputs(raw, None, None, redact_sensitive=False)
@@ -456,8 +489,10 @@ class CaptureBoundaryTests(unittest.TestCase):
         ):
             validate_capture(self.document)
         with (
-            patch("kuma.capture_store.scan_sensitive_json", return_value=["sensitive"]),
-            self.assertRaises(ValidationError),
+            patch(
+                "kuma.capture_store.scan_sensitive_json",
+                side_effect=AssertionError("Raw captures must not be rescanned"),
+            ),
         ):
             validate_capture(self.document)
         path = self.directory / (self.identifier + ".json")
@@ -646,6 +681,7 @@ class CaptureBoundaryTests(unittest.TestCase):
         demo = load("capture_boundary_demo", root / "examples/capture_lifecycle.py")
         result = demo.run_sample("langchain", str(self.repo), str(self.store))
         document, _ = load_capture(result["capture_id"], **self.options)
+        self.options = {**self.options, "redact_sensitive": False}
         from kuma import KumaClient
 
         with verifier.judge_boundary(document["requirements"]) as (url, state):
@@ -695,8 +731,10 @@ class CaptureBoundaryTests(unittest.TestCase):
             advanced = copy.deepcopy(document["requirements"])
             advanced["limitations"].append("Additional caller context.")
             self.assertNotEqual(
-                core._review_inputs(document, None, None)[1],
-                core._review_inputs(document, advanced, None)[1],
+                core._review_inputs(document, None, None, redact_sensitive=False)[1],
+                core._review_inputs(document, advanced, None, redact_sensitive=False)[
+                    1
+                ],
             )
             args = Namespace(
                 **self.options,
@@ -705,6 +743,7 @@ class CaptureBoundaryTests(unittest.TestCase):
                 requirements=None,
                 idempotency_key="cli-completed-01",
                 reject_media=False,
+                no_redact_sensitive=True,
                 base_url=url,
                 timeout=180,
             )
@@ -850,6 +889,25 @@ class InstrumentationBoundaryTests(unittest.TestCase):
             self.assertRaises(ConfigurationError),
         ):
             prepare_instrumentation("openai", provider)
+
+
+def load_tests(loader, standard_tests, pattern):
+    """Retain base checks and run public actual OTel lifecycle checks when opted in."""
+    if os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1":
+        root = Path(__file__).resolve().parent
+        for name in (
+            "verify_capture_mask",
+            "verify_capture_decorators",
+            "verify_capture_defaults",
+            "verify_instrument_selection",
+            "verify_genai_boundaries",
+            "verify_genai_anthropic",
+        ):
+            spec = importlib.util.spec_from_file_location(name, root / (name + ".py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            standard_tests.addTests(loader.loadTestsFromModule(module))
+    return standard_tests
 
 
 if __name__ == "__main__":

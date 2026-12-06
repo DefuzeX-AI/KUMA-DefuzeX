@@ -47,7 +47,7 @@ def cmd_capture_list(args: argparse.Namespace) -> int:
         repo_path=args.repo_path,
         storage_path=args.storage_path,
         limit=args.limit,
-        redact_sensitive=not getattr(args, "no_redact_sensitive", False),
+        redact_sensitive=False if getattr(args, "no_redact_sensitive", False) else None,
     )
     print(json.dumps(result, ensure_ascii=True, indent=2))
     return 0
@@ -60,7 +60,7 @@ def cmd_capture_export(args: argparse.Namespace) -> int:
         args.output,
         repo_path=args.repo_path,
         storage_path=args.storage_path,
-        redact_sensitive=not getattr(args, "no_redact_sensitive", False),
+        redact_sensitive=False if getattr(args, "no_redact_sensitive", False) else None,
     )
     print(json.dumps({"capture_id": args.capture_id, "exported": True}))
     return 0

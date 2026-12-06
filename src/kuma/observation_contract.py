@@ -144,7 +144,9 @@ def export(value: Any, *, _redact_sensitive: bool = True) -> dict[str, Any]:
     _require(isinstance(spans, list) and len(spans) <= 10_000)
     identities = set()
     for span in spans:
-        _span(span, redact_sensitive=_redact_sensitive)
+        _span(
+            span, redact_sensitive=_redact_sensitive, rich_capture=not _redact_sensitive
+        )
         identity = (span["trace_id"], span["span_id"])
         _require(identity not in identities)
         identities.add(identity)

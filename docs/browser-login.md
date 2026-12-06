@@ -2,7 +2,10 @@
 
 Install `kuma-defuzex[login]`, then run `kuma login`. The system browser displays
 the signed-in account and matching code. Approve only a login you initiated and
-choose whether future redacted task captures may upload. Email/OAuth sign-in alone
+choose whether future task captures may upload under the disclosed content policy.
+The current source's `user_rules_v1` flow discloses that only local masking and
+`@block` exclude content, with no implicit credential/PII filter. It is not yet in
+official0.7.5; legacy consent remains protected-only. Email/OAuth sign-in alone
 does not approve the SDK. `--no-browser` displays the trusted URL/code instead.
 
 ```python
@@ -60,9 +63,14 @@ True still requires consent. `kuma uploads disable` stops new dispatch and
 `kuma uploads enable` can re-enable only previously approved consent. Different
 explicit/environment credentials block automatic upload rather than borrowing consent.
 
-Raw captures never automatically upload, even with True. Raw APIs remain separate,
-explicit and warned. Previously redacted data cannot be restored. Known-pattern
-redaction is not a guarantee that every sensitive value has been found.
+New raw captures can automatically upload only after explicit browser approval of
+`content_policy=user_rules_v1` and auto-upload. New grants bind that scope through
+start, decision, exchange and ACK; pending and active local profiles retain it.
+Old v1 grants/profiles stay protected-only, never upgraded by a local toggle. Use
+`kuma login --new` once to authorize the disclosed new scope; no automatic browser
+or per-capture confirmation is added. Rules are local and are not sent to the server.
+Remote raw APIs remain separate, explicit and warned. Previously removed data
+cannot be restored. Local masks are user transformations, not verified secret detection.
 
 ### Explicit local mode
 
@@ -112,7 +120,9 @@ Explicit resume uses identical content/key/account/service. Changed projection o
 identity conflicts instead of creating a new request. One bounded attempt, no
 daemon, endless retry or automatic paid retry. Cancellation after dispatch is an
 unknown outcome, not proof of remote cancellation. Old writers cannot overwrite
-newer local outcomes. Raw captures cannot use this recovery command.
+newer local outcomes. Raw recovery requires the matching acknowledged
+`user_rules_v1` profile and its bound sidecar/identity; legacy protected-only
+consent cannot authorize it. Login does not automatically queue historical raw captures.
 
 Use `async with` inside async applications: finalization stays on the owning context
 and blocking HTTP is offloaded. Already-cancelling Agents save locally and defer

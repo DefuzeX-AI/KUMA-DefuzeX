@@ -16,3 +16,10 @@ include examples/instrumented_observation.py
 include examples/requirements-instrumentation.txt
 include tools/verify_capture.py
 include tools/verify_capture_boundaries.py
+include tools/verify_capture_mask.py
+include tools/verify_capture_decorators.py
+include tools/verify_capture_defaults.py
+include tools/verify_instrument_selection.py
+include tools/mask_fixtures.py
+include tools/verify_genai_boundaries.py
+include tools/verify_genai_anthropic.py

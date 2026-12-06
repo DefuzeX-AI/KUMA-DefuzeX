@@ -17,12 +17,14 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from ._version import __version__
+from .capture_block import CAPTURE_BLOCKED
 from .errors import ConfigurationError, ValidationError
 from .evidence.observation_capture import ObservationBuffer
 from .evidence.observation_otel import ACTIVE_OBSERVATION, attach, span_key
 from .evidence.trace import TraceEvidenceLimits
+from .mask import MaskSpansHook, run_mask_spans, validate_hook
 from .repository.privacy import scan_sensitive_text
-from .trajectory_privacy import checked_policy, privacy_operation
+from .trajectory_privacy import capture_content_mode, capture_operation
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -52,8 +54,9 @@ class ObservationSession:
     User instrumentation/exporters keep their own behavior and ownership.
     """
 
-    @privacy_operation(
-        "Original content is retained in local observation memory; an explicit save creates plaintext."
+    @capture_operation(
+        "Original content is retained in local observation memory; an explicit save creates plaintext.",
+        collection=True,
     )
     def __init__(
         self,
@@ -62,7 +65,8 @@ class ObservationSession:
         external_run_id: str | None = None,
         external_invocation_id: str | None = None,
         limits: TraceEvidenceLimits | None = None,
-        redact_sensitive: bool = True,
+        redact_sensitive: bool | None = None,
+        mask_spans: MaskSpansHook | None = None,
     ) -> None:
         """Prepare an inactive session; arguments and guarantees match ``observe``.
 
@@ -70,11 +74,15 @@ class ObservationSession:
         provider attachment is deferred until entry. No files or keys are read.
 
         Args:
-            redact_sensitive: Strict bool, default True. False explicitly retains original
-                bounded content for this operation only; emits RawContentWarning first.
-                Existing redaction cannot be undone.
+            mask_spans: Optional synchronous span-only finalizer; None preserves content.
+                Called once outside locks before export; failure prevents publication.
+            redact_sensitive: None (default) or False retains content under user rules.
+                True is rejected before collection; built-in filtering is retired.
+                Local preservation warns; it never grants upload or paid-Judge consent.
         """
-        self._redact_sensitive = checked_policy(redact_sensitive)
+        self._redact_sensitive = capture_content_mode(redact_sensitive)
+        validate_hook(mask_spans)
+        self._mask_spans = mask_spans
         chosen = TraceEvidenceLimits() if limits is None else limits
         if not isinstance(chosen, TraceEvidenceLimits) or chosen.max_total_bytes < 2048:
             raise ConfigurationError("Observation limits require at least 2048 bytes")
@@ -90,7 +98,10 @@ class ObservationSession:
         }
         self._provider = tracer_provider
         self._processor = None
-        self._buffer = ObservationBuffer(chosen, redact_sensitive=redact_sensitive)
+        self._buffer = ObservationBuffer(
+            chosen,
+            redact_sensitive=self._redact_sensitive,
+        )
         self._lock = threading.RLock()
         self._pending: set[tuple[int, int]] = set()
         self._state = "new"
@@ -113,6 +124,8 @@ class ObservationSession:
             self._processor = attach(self._provider)
             self._provider = None
             self._state = "active"
+            if CAPTURE_BLOCKED.get():
+                self._buffer.loss("user_blocked")
             self._started = time.monotonic()
             if self._processor is None:
                 self._buffer.loss("trace_capture_failed")
@@ -122,7 +135,7 @@ class ObservationSession:
             self._token = ACTIVE_OBSERVATION.set(self)
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+    def _stop(self, exc_type: Any, exc: Any, traceback: Any) -> dict | None:
         """Finish capture synchronously and propagate the original Agent exception.
 
         Normal return means execution completed, not evaluation passed. Exception
@@ -135,8 +148,8 @@ class ObservationSession:
         """
         with self._lock:
             if self._state != "active":
-                return False
-            self._state = "closed"
+                return None
+            self._state = "finishing"
             if self._processor is not None:
                 with self._processor.lock:
                     self._processor.sessions.discard(self)
@@ -155,16 +168,16 @@ class ObservationSession:
                 self._buffer.loss("trace_span_outside_window", count=len(self._pending))
                 self._pending.clear()
             try:
-                self._result = self._buffer.finish(self._metadata)
+                result = self._buffer.finish(self._metadata)
             except Exception:
                 # Finalization must not replace an Agent exception or manufacture
                 # complete evidence. Keep only trusted metadata and loss counters.
                 self._buffer.spans.clear()
                 self._buffer.loss("trace_capture_failed")
-                self._result = self._buffer._export(self._metadata)
+                result = self._buffer._export(self._metadata)
             self._buffer.spans.clear()
             if not self._redact_sensitive:
-                self._result["content_privacy"] = "raw"
+                result["content_privacy"] = "raw"
         if self._processor is not None and self._buffer.observed == 0:
             # Warning filters/handlers cannot replace the Agent outcome; the
             # export retains its existing gap status even if display fails.
@@ -177,6 +190,32 @@ class ObservationSession:
                     RuntimeWarning,
                     stacklevel=2,
                 )
+        return result
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        """Stop in the owning context; publish only a complete valid mask result.
+
+        User code runs outside locks. Failure exposes no unmasked export and only
+        raises a fixed finalization error when there is no original Agent error.
+        """
+        document = self._stop(exc_type, exc, traceback)
+        if document is None:
+            return False
+        failed = False
+        try:
+            result = run_mask_spans(document, self._mask_spans, self._buffer.limits)
+            with self._lock:
+                self._result = result
+                self._state = "closed"
+        except Exception:
+            failed = True
+            self._state = "failed"
+        finally:
+            document = None
+        if failed and exc_type is None:
+            raise ConfigurationError(
+                "Observation masking failed; no finalized content is available"
+            )
         return False
 
     def bind(self, callback: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -219,7 +258,11 @@ class ObservationSession:
             with self._lock:
                 if self._state != "active":
                     raise ConfigurationError("The bound observation session is closed")
-            return context.copy().run(callback, *args, **kwargs)
+            invocation = context.copy()
+            if CAPTURE_BLOCKED.get():
+                invocation.run(CAPTURE_BLOCKED.set, True)
+                self._block()
+            return invocation.run(callback, *args, **kwargs)
 
         return bound
 
@@ -228,13 +271,50 @@ class ObservationSession:
         return self.__enter__()
 
     async def __aexit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
-        """Close the same window on async completion/cancellation without awaits."""
-        return self.__exit__(exc_type, exc, traceback)
+        """Stop in the owning context, offload a sync hook, veto cancelled publication.
+
+        The worker computes detached output only; it never saves or publishes.
+        Cancellation cannot kill user code, but leaves no accessible final result.
+        Original Agent errors retain precedence over hook errors/cancellation.
+        """
+        import asyncio
+
+        document = self._stop(exc_type, exc, traceback)
+        if document is None:
+            return False
+        failed = False
+        try:
+            if self._mask_spans is None:
+                result = document
+            else:
+                result = await asyncio.to_thread(
+                    run_mask_spans, document, self._mask_spans, self._buffer.limits
+                )
+            with self._lock:
+                self._result = result
+                self._state = "closed"
+        except asyncio.CancelledError:
+            self._state = "failed"
+            if exc_type is None:
+                raise
+        except Exception:
+            self._state = "failed"
+            failed = True
+        finally:
+            document = None
+        if failed and exc_type is None:
+            raise ConfigurationError(
+                "Observation masking failed; no finalized content is available"
+            )
+        return False
 
     def _start(self, span: Any) -> None:
         """Bound actual span registrations; unmatched/late spans are never reassigned."""
         with self._lock:
             if self._state != "active":
+                return
+            if CAPTURE_BLOCKED.get():
+                self._buffer.loss("user_blocked", count=1)
                 return
             key = span_key(span)
             if key is None:
@@ -243,6 +323,12 @@ class ObservationSession:
                 self._buffer.loss("trace_span_limit", count=1)
             else:
                 self._pending.add(key)
+
+    def _block(self) -> None:
+        """Record explicit exclusion without inventing an unobserved span count."""
+        with self._lock:
+            if self._state == "active":
+                self._buffer.loss("user_blocked")
 
     def _end(self, span: Any) -> None:
         """Map only spans registered to this session; serialize finalization races."""
@@ -259,11 +345,11 @@ class ObservationSession:
                         count=int(self._buffer.observed == observed_before),
                     )
 
-    @privacy_operation(
+    @capture_operation(
         "Original content is returned as local data; saving it creates plaintext."
     )
-    def export(self, *, redact_sensitive: bool = True) -> dict[str, Any]:
-        """Return detached recorded JSON after exit, requiring explicit opt-out for raw data.
+    def export(self, *, redact_sensitive: bool | None = None) -> dict[str, Any]:
+        """Return detached recorded JSON after exit, inheriting its stored privacy marker.
 
         Returns:
             Closed ``kuma.observation.v1`` document, at most 5 MiB canonical JSON.
@@ -274,9 +360,9 @@ class ObservationSession:
             Mutating the result cannot change stored capture or subsequent exports.
 
         Args:
-            redact_sensitive: Strict bool, default True. False explicitly retains original
-                bounded content for this operation only; emits RawContentWarning first.
-                Existing redaction cannot be undone.
+            redact_sensitive: None (default) or False retains content under user rules.
+                Omission inherits the stored privacy marker; True rejects raw input.
+                Local preservation warns; it never grants upload or paid-Judge consent.
         """
         with self._lock:
             if self._result is None:
@@ -316,13 +402,13 @@ class ObservationSession:
             lines.append("Gaps: " + ", ".join(data["reasons"]))
         return "\n".join(lines)
 
-    @privacy_operation("Original observation content will be saved as local plaintext.")
+    @capture_operation("Original observation content will be saved as local plaintext.")
     def save(
         self,
         path: str | os.PathLike[str],
         *,
         root: str | os.PathLike[str],
-        redact_sensitive: bool = True,
+        redact_sensitive: bool | None = None,
     ) -> Path:
         """Atomically save the finished export in an explicitly authorized directory.
 
@@ -331,9 +417,9 @@ class ObservationSession:
                 Existing files are never overwritten; parent must already exist.
             root: Existing local directory authorizing writes. Links, mount escapes
                 and reparse paths fail closed; no repository scanning occurs.
-            redact_sensitive: Strict bool, default True. False explicitly retains original
-                bounded content for this operation only; emits RawContentWarning first.
-                Existing redaction cannot be undone.
+            redact_sensitive: None (default) or False retains content under user rules.
+                Omission inherits the stored privacy marker; True rejects raw input.
+                Local preservation warns; it never grants upload or paid-Judge consent.
         Returns:
             Absolute published path containing exactly ``export()`` as JSON.
         Raises:
@@ -349,8 +435,9 @@ class ObservationSession:
         )
 
 
-@privacy_operation(
-    "Original content is retained in local observation memory; an explicit save creates plaintext."
+@capture_operation(
+    "Original content is retained in local observation memory; an explicit save creates plaintext.",
+    collection=True,
 )
 def observe(
     *,
@@ -358,7 +445,8 @@ def observe(
     external_run_id: str | None = None,
     external_invocation_id: str | None = None,
     limits: TraceEvidenceLimits | None = None,
-    redact_sensitive: bool = True,
+    redact_sensitive: bool | None = None,
+    mask_spans: MaskSpansHook | None = None,
 ) -> ObservationSession:
     """Create an opt-in local observation context, without a KUMA Run or account.
 
@@ -373,9 +461,13 @@ def observe(
         limits: Existing TraceEvidenceLimits, or defaults. max_total_bytes must be
             at least 2048. Export additionally has a hard 5 MiB aggregate cap and
             10000 span cap; body/attribute/privacy limits remain enforced.
-        redact_sensitive: Strict bool, default True. False explicitly retains original
-            bounded content for this operation only; emits RawContentWarning first.
-            Existing redaction cannot be undone.
+        redact_sensitive: None (default) or False retains content under user rules.
+            True is rejected before collection; built-in filtering is retired.
+            Local preservation warns; it never grants upload or paid-Judge consent.
+        mask_spans: Optional synchronous callback receiving params=MaskSpansParams,
+            returning sparse MaskSpansResult or None/no-op. Span-only; no task,
+            resource or topology edits. Runs once before export/save, outside locks.
+            Invalid results prevent publication; original Agent exceptions win.
     Returns:
         One-shot ObservationSession supporting ``with`` and ``async with``.
     Raises:
@@ -398,4 +490,5 @@ def observe(
         external_invocation_id=external_invocation_id,
         limits=limits,
         redact_sensitive=redact_sensitive,
+        mask_spans=mask_spans,
     )

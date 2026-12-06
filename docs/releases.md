@@ -6,7 +6,44 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
-## 0.7.5 candidate
+## 0.8.0 candidate
+
+This minor release changes new capture content defaults: recorded content is
+retained unless the caller excludes it with `mask_spans` or `@block`. It does not
+implicitly apply the former credential/PII redactor. Existing protected records
+are not rewritten. Review these defaults before upgrading; the version reminder
+does not install updates or interrupt running work.
+
+Capture supports synchronous/asynchronous decorators and explicit task scopes,
+`active_capture()`, span masking, and optional `instrument()` hook setup. Masking
+does not modify actual provider requests, and tool declarations are not evidence
+of tool execution. Local capture, export and ATIF derivation need no login.
+
+Browser authorization explicitly confirms the `user_rules_v1` content scope.
+Existing protected-only profiles are not upgraded implicitly: use `kuma login
+--new` to approve the new scope. Automatic upload remains local-first, consent-
+bound and recoverable. `persist="local"` or `auto_upload=False` prevents upload;
+capture still saves a local plaintext artifact. Cancellation and raw read
+protections remain effective. Capturing never automatically runs paid Judge.
+
+GenAI instrumentation is opt-in through `instrumentation_backend="genai"`;
+existing OpenInference defaults and mapping remain supported. KUMA-owned GenAI
+hooks retain message bodies by default without changing process environment
+variables. Explicit upstream content modes and external hooks remain authoritative.
+OpenAI and LangChain/LangGraph support is joined by Anthropic Messages capture,
+using `capture-genai-anthropic` with **anthropic>=0.51.0,<1**. Anthropic 1.x/2.x
+and native-tracing-capable constructors are rejected before owned hook setup to
+avoid duplicate tracing. Anthropic capture requires the GenAI backend; it does
+not add an Anthropic forwarding service or client wrapper.
+
+Observed partial streaming content remains available with an explicit completion-
+unconfirmed gap where the supported instrumentor supplies no terminal evidence.
+This does not infer provider failure or task success. See [GenAI capture](genai-capture.md)
+and [capture lifecycle](capture-lifecycle.md) for configuration and limitations.
+
+This candidate is not proof of public publication or server deployment.
+
+## 0.7.5 initial convenience scope
 
 Optional convenience update: `kuma.openai.OpenAI` and `AsyncOpenAI` inherit the
 upstream clients and add `client.capture(task, ...)`, an explicit local task
