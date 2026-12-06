@@ -233,7 +233,7 @@ Native bundles contain 1–10,000 ordered events; missing turns stay unknown.
 
 ### Existing App ATIF exports
 
-`workspace.upload_atif(document, requirements, agent_version=None, case_id=None, tags=None)`
+`workspace.upload_atif(document, requirements, agent_version=None, case_id=None, tags=None, run_name=None)`
 prepares and explicitly uploads an in-memory `ATIF-v1.0` through `ATIF-v1.8` JSON object. `requirements` is the
 complete validated profile described above; optional labels have the same bounds as `upload`.
 It returns the normal trace receipt, requires `sdk:observe`, and does not call Judge or execute
@@ -298,7 +298,7 @@ is added to the SDK.
 | Method | Inputs and result |
 | --- | --- |
 | `save_requirements(requirements)` | Validated complete profile; returns `{id, kind, content_sha256, summary}`. |
-| `upload(submission, agent_version=None, case_id=None, tags=None)` | Prepared submission; optional nonblank version ≤80, case ID ≤128 and ≤32 tags of 1–120 characters. Returns a trace receipt. A case ID explicitly identifies the same task across versions. |
+| `upload(submission, agent_version=None, case_id=None, tags=None, run_name=None)` | Prepared submission; optional nonblank version ≤80, case ID ≤128 and ≤32 tags of 1–120 characters. An optional run name labels this execution exactly (1–128 characters, no surrounding whitespace); `None` omits it. Returns a trace receipt. A case ID explicitly identifies the same task across versions. |
 | `evaluate(trace_id, idempotency_key=..., limits=None)` | Owned trace ID and explicit 8–200 character logical request key (`A–Z a–z 0–9 . _ : -`, first character alphanumeric). Optional integer budgets: `decisions` 1–12 (default 6 provider calls), `seconds` 1–900 (default 120 wall-clock seconds), `source_characters` 1000–4194304 (default 4194304 unique source characters), `chunk_characters` 1000–350000 (default 240000 primary source characters per call, including task/capture anchors). Legacy `tool_calls` 1–24/default 12 and `evidence_characters` 1000–120000/default 40000 continue to bound optional read tools; the process driver uses direct source windows. Deployment timeout/lease constraints can reduce accepted seconds. Returns a completed report or explicit stopped artifact. |
 | `run_experiment(name, dataset_id, idempotency_key=..., limits=None)` | Nonblank name ≤200, owned frozen dataset, explicit run key and optional per-trace budgets. Sequentially reviews ≤100 traces; deterministic child keys recover previous outcomes on explicit resume. Returns `{experiment, reviews, errors}`. Experiment is null when no review artifact exists; errors contain only trace ID and safe category. No Agent execution or ranking. |
 | `export(kind, identity)` | One of requirements/traces/reviews/datasets/experiments/feedback and an owned ID. Returns hash-verified JSON bytes ≤6 MiB, preserving original numeric values. Caller owns saving. |
@@ -438,9 +438,9 @@ further requests. Do not put secrets in attempt tokens or callback logs.
 | `artifacts.delete_preview` | `{kind, id}`; metadata-only advisory preview for one owned immutable artifact. |
 | `artifacts.delete` | `{kind, id, expected_content_sha256}`; delete one owned workspace document only if its digest still matches. |
 | `traces.delete` | `{id}`; existing trace-only deletion protocol remains unchanged. |
-| `traces.import` | SDK uses `{submission, agent_version, case_id, tags}`. Browser may instead supply `{source, requirements_id, agent_version, case_id, tags}` with raw ordered events/native bundle and a saved requirements ID. Prepared source already binds requirements, so its requirements ID must be null/omitted. |
+| `traces.import` | SDK uses `{submission, agent_version, case_id, tags}` and adds `run_name` only when supplied. Browser may instead supply `{source, requirements_id, agent_version, case_id, tags}` with raw ordered events/native bundle and a saved requirements ID. Prepared source already binds requirements, so its requirements ID must be null/omitted. |
 | `<kind>.get`, `<kind>.export` | `{id}` for any of the six categories. |
-| `<kind>.list` | Optional `limit` (1–100, default 20), `cursor` (null or ≤4096), `query` (name substring ≤200), `task_type` (exact ≤120), `agent_version` (exact ≤80), `tag` (exact ≤120). Unknown fields are rejected. Returns metadata-only `items` and nullable `next_cursor`. Writes commit synchronously; listing reads committed, owner-bound documents with stable keyset pagination and the supplied kind/filters. Pass the returned cursor unchanged with the same filters. |
+| `<kind>.list` | Optional `limit` (1–100, default 20), `cursor` (null or ≤4096), `query` (name substring ≤200), `task_type` (exact ≤120), `agent_version` (exact ≤80), `tag` (exact ≤120). `traces.list` also supports `run_name` (exact, 1–128 characters, no surrounding whitespace). Unknown fields are rejected. Returns metadata-only `items` and nullable `next_cursor`. Writes commit synchronously; listing reads committed, owner-bound documents with stable keyset pagination and the supplied kind/filters. Pass the returned cursor unchanged with the same filters. |
 | `datasets.create` | `{name, trace_ids}`; nonblank name ≤200 and 1–100 unique owned IDs. Immutable ordered snapshot. |
 | `reviews.run` | `{trace_id, limits?}`; normally call `evaluate`. |
 | `experiments.create` | `{name, dataset_id, review_ids}`; 1–100 unique owned reviews from that dataset. Missing/stopped cases remain visible. |

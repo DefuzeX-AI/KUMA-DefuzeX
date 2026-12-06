@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._run_name import validate_run_name
 from .errors import AuthenticationError, KumaError, ProviderError, ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_capture import prepare_submission
@@ -224,6 +225,8 @@ class TrajectoryClient:
         Args:
             action: Exact supported workspace action; see docs/trajectory-platform.md.
             data: Action-specific finite JSON fields; no owner, provider URL or credentials.
+                traces.import and traces.list accept an optional exact run_name
+                of 1..128 characters without surrounding whitespace.
                 traces.delete accepts only id, an owned trace coordinate; no source body.
                 workspace.usage accepts {}; artifacts.delete_preview requires kind/id;
                 artifacts.delete also requires expected_content_sha256 matching the ID.
@@ -257,6 +260,12 @@ class TrajectoryClient:
         if type(accept_media_omission) is not bool:
             raise ValidationError("accept_media_omission must be a boolean")
         safe = _safe(data, redact_sensitive=redact_sensitive)
+        if (
+            action in {"traces.import", "traces.list"}
+            and "run_name" in data
+            and validate_run_name(data["run_name"]) != safe.get("run_name")
+        ):
+            raise ValidationError("run_name cannot be sent unchanged")
         check_storage_input(action, safe)
         if action == "traces.delete" and (
             set(safe) != {"id"}
@@ -406,6 +415,7 @@ class TrajectoryClient:
         agent_version: str | None = None,
         case_id: str | None = None,
         tags: list[str] | None = None,
+        run_name: str | None = None,
         redact_sensitive: bool = True,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
@@ -416,6 +426,8 @@ class TrajectoryClient:
             agent_version: Optional caller build/model label up to 80 characters, not verified identity.
             case_id: Optional stable caller test-case ID up to 128 characters; required for version matching.
             tags: Optional list of up to 32 labels of 1..120 characters, default empty.
+            run_name: Optional exact execution name, 1..128 characters with no surrounding
+                whitespace. None omits the field.
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
@@ -467,14 +479,17 @@ class TrajectoryClient:
             )
         ):
             raise ValidationError("Invalid trajectory tags")
+        data = {
+            "submission": safe,
+            "agent_version": agent_version,
+            "case_id": case_id,
+            "tags": labels,
+        }
+        if run_name is not None:
+            data["run_name"] = run_name
         return self.request(
             "traces.import",
-            {
-                "submission": safe,
-                "agent_version": agent_version,
-                "case_id": case_id,
-                "tags": labels,
-            },
+            data,
             redact_sensitive=redact_sensitive,
             idempotency_key=idempotency_key,
         )
@@ -488,6 +503,7 @@ class TrajectoryClient:
         agent_version: str | None = None,
         case_id: str | None = None,
         tags: list[str] | None = None,
+        run_name: str | None = None,
         redact_sensitive: bool = True,
     ) -> dict[str, Any]:
         """Upload existing ATIF without collecting or executing an Agent.
@@ -502,6 +518,7 @@ class TrajectoryClient:
             agent_version: Optional caller build label, at most 80 characters.
             case_id: Optional stable task identity, at most 128 characters.
             tags: Optional list of at most 32 metadata labels, each 1..120 characters.
+            run_name: Optional exact execution name, 1..128 characters with no surrounding whitespace.
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
@@ -530,6 +547,7 @@ class TrajectoryClient:
             agent_version=agent_version,
             case_id=case_id,
             tags=tags,
+            **({"run_name": run_name} if run_name is not None else {}),
             redact_sensitive=redact_sensitive,
         )
 

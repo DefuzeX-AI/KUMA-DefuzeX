@@ -603,6 +603,7 @@ Record normal Agent execution, save locally first, then follow acknowledged brow
 | `tools` | list[dict] \| None | `None` | Optional complete v1 tool policies; None means unknown, [] declares no tools. No tool catalog is inferred from observed calls. |
 | `requirements` | dict \| None | `None` | Optional complete advanced v1 profile with objective equal to the original task; mutually exclusive with tools. No JSON file required. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing observation limits. Omissions and zero capture remain visible; no hidden whole-field truncation. |
+| `run_name` | str \| None | `None` | Exact execution name (1–128 characters, no surrounding whitespace); saved locally and reused on upload. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
@@ -701,6 +702,7 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `tools` | list[dict] \| None | `None` | Complete declared tool policies, None for unknown or [] for no tools. |
 | `requirements` | dict \| None | `None` | Advanced v1 rules matching the task; mutually exclusive with tools. |
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for observation defaults; at least 2048 bytes. |
+| `run_name` | str \| None | `None` | Exact execution name (1–128 characters, no surrounding whitespace); saved locally and reused on upload. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
@@ -989,6 +991,7 @@ Explicitly import a prepared submission with declared version/case/tags; never e
 | `agent_version` | str \| None | `None` | Optional caller build/model label up to 80 characters, not verified identity. |
 | `case_id` | str \| None | `None` | Optional stable caller test-case ID up to 128 characters; required for version matching. |
 | `tags` | list[str] \| None | `None` | Optional list of up to 32 labels of 1..120 characters, default empty. |
+| `run_name` | str \| None | `None` | Exact execution name (1–128 characters, no surrounding whitespace); omitted when None. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
 | `idempotency_key` | str \| None | `None` | Stable8..200 ASCII request key for identical import recovery; omitted behavior remains unchanged. No Judge. |
@@ -1014,6 +1017,7 @@ Upload existing ATIF without collecting or executing an Agent.
 | `agent_version` | str \| None | `None` | Optional caller build label, at most 80 characters. |
 | `case_id` | str \| None | `None` | Optional stable task identity, at most 128 characters. |
 | `tags` | list[str] \| None | `None` | Optional list of at most 32 metadata labels, each 1..120 characters. |
+| `run_name` | str \| None | `None` | Exact execution name (1–128 characters, no surrounding whitespace); omitted when None. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
 <!-- api-parameters:TrajectoryClient.upload_atif:end -->
@@ -1405,6 +1409,7 @@ No module-global `openai` facade or Azure/realtime/entire-upstream compatibility
 | `tools` | list[dict] \| None | `None` | Complete declared policies, unknown by default; [] means no tools, not an execution trace. |
 | `requirements` | dict \| None | `None` | Advanced v1 rules matching task; excludes tools. |
 | `limits` | TraceEvidenceLimits \| None | `None` | Existing bounded observation defaults; omissions remain explicit. |
+| `run_name` | str \| None | `None` | Exact execution name (1–128 characters, no surrounding whitespace); saved locally and reused on upload. |
 | `redact_sensitive` | bool | `True` | Strict opt-out False warns before plaintext retention; cannot restore previously redacted content. |
 | `auto_upload` | bool \| None | `None` | Follow acknowledged browser consent; False disables, True cannot grant missing consent. Raw captures never automatically upload. |
 
