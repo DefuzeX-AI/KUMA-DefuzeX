@@ -790,6 +790,7 @@ class BrowserUploadTests(unittest.TestCase):
                         storage_path=self.saved,
                         persist=mode,
                         auto_upload=auto,
+                        run_name="OpenAI scope",
                     ) as session,
                     provider.get_tracer("offline.persist").start_as_current_span(
                         "model"
@@ -806,6 +807,7 @@ class BrowserUploadTests(unittest.TestCase):
                 )
                 self.assertEqual(session.upload_status, expected)
         self.assertEqual(len(self.receipts), 1)
+        self.assertEqual(self.calls[-1][1]["data"]["run_name"], "OpenAI scope")
 
     @unittest.skipUnless(
         os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
@@ -845,6 +847,7 @@ class BrowserUploadTests(unittest.TestCase):
         with session() as captured:
             emit()
         self.assertEqual(captured.upload_status, "uploaded")
+        self.assertNotIn("run_name", captured.export())
         recovered = upload_capture(
             captured.capture_id, repo_path=self.repo, storage_path=self.saved
         )
@@ -859,7 +862,50 @@ class BrowserUploadTests(unittest.TestCase):
         imports = [call for call in self.calls if call[2]]
         self.assertEqual(len(imports), 3)
         self.assertTrue(all(call[1:] == imports[0][1:] for call in imports))
+        data = imports[0][1]["data"]
+        self.assertEqual(set(data), {"submission", "agent_version", "case_id", "tags"})
+        sidecar = captured._directory / (captured.capture_id + ".upload.json")
+        binding = json.loads(sidecar.read_text(encoding="utf-8"))["binding"]
+        legacy_hash = self.upload._digest(data["submission"])
+        self.assertEqual(
+            imports[0][2],
+            "capture-upload-"
+            + self.upload._digest([captured.capture_id, binding, legacy_hash]),
+        )
+        self.check_named_recovery(session, emit)
         self.check_late_cancellation(session, emit)
+
+    def check_named_recovery(self, session, emit):
+        from kuma import upload_capture
+
+        name = "Révision / 東京  A"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            with (
+                patch.object(self, "respond", return_value=(503, {})),
+                session(run_name=name) as captured,
+            ):
+                emit()
+            self.assertEqual(captured.upload_status, "unknown")
+            options = {"repo_path": self.repo, "storage_path": self.saved}
+            result = upload_capture(captured.capture_id, **options)
+            self.assertEqual(result["upload_status"], "uploaded")
+            first, retry = self.calls[-2:]
+            self.assertEqual(first, retry)
+            self.assertEqual(retry[1]["data"]["run_name"], name)
+
+            path = captured._directory / (captured.capture_id + ".json")
+            document = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(document["run_name"], name)
+            path.write_text(
+                json.dumps(dict(document, run_name="Changed")), encoding="utf-8"
+            )
+            before = len(self.calls)
+            self.assertEqual(
+                upload_capture(captured.capture_id, **options)["upload_error"],
+                "upload_conflict",
+            )
+            self.assertEqual(len(self.calls), before)
 
     def check_late_cancellation(self, session, emit):
         """Keep original Agent failures while in-flight upload cancellation stays unknown."""

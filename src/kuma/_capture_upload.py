@@ -137,13 +137,17 @@ def _prepare(session):
     submission = prepare_observation(
         session._document["observation"], session._document["requirements"]
     )
+    upload_args = {"submission": submission}
+    if "run_name" in session._document:
+        upload_args["run_name"] = session._document["run_name"]
     binding = _digest(
         {
             k: profile[k]
             for k in ("api_base_url", "account_id", "key_id", "credential_sha256")
         }
     )
-    body_hash = _digest(submission)
+    # Keep legacy sidecars replayable; named imports also bind their exact metadata.
+    body_hash = _digest(upload_args if "run_name" in upload_args else submission)
     request_key = "capture-upload-" + _digest([session.capture_id, binding, body_hash])
     store = ProgressFile(session._directory / (session.capture_id + ".upload.json"))
     expected = {
@@ -174,14 +178,14 @@ def _prepare(session):
     )
     store.save(attempt, record["revision"])
     session.upload_status = "unknown"
-    return store, attempt, submission, key
+    return store, attempt, upload_args, key
 
 
 def _send(prepared):
     """Perform one existing trajectory upload, rechecking global consent before dispatch."""
     from .client import KumaClient
 
-    _, record, submission, key = prepared
+    _, record, upload_args, key = prepared
     current = _consent()
     if (
         current is None
@@ -200,7 +204,7 @@ def _send(prepared):
     return (
         KumaClient(api_key=key, base_url=API_BASE, timeout=15)
         .trajectory(timeout=15)
-        .upload(submission, idempotency_key=record["request_key"])
+        .upload(**upload_args, idempotency_key=record["request_key"])
     )
 
 

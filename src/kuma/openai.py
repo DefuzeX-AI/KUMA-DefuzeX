@@ -36,6 +36,7 @@ class _CaptureClient:
         tools: list[dict] | None = None,
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
+        run_name: str | None = None,
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
         persist: str | None = None,
@@ -54,6 +55,7 @@ class _CaptureClient:
                 tools. Provider tools parameters are proposals, not executed tool evidence.
             requirements: Advanced v1 rules matching task or None; excludes tools.
             limits: TraceEvidenceLimits or None for existing bounded observation defaults.
+            run_name: Optional exact execution name saved with the capture and reused on upload.
             redact_sensitive: Strict bool, default True. False warns before local raw
                 retention; cannot recover content redacted in an earlier capture.
             auto_upload: Strict bool or None, default None follows acknowledged browser consent.
@@ -96,6 +98,7 @@ class _CaptureClient:
             tools=tools,
             requirements=requirements,
             limits=limits,
+            run_name=run_name,
             redact_sensitive=redact_sensitive,
             auto_upload=auto_upload,
             persist=persist,

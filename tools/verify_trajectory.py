@@ -508,6 +508,61 @@ class TrajectoryProtocolTests(unittest.TestCase):
             client.evaluate(receipt("traces")["id"], idempotency_key="bad")
         self.assertEqual(requests, [])
 
+    def test_exact_run_name_on_upload_and_list(self):
+        from kuma.trajectory_capture import prepare_submission
+
+        source, rules = self.source(), profile()
+        submission = prepare_submission(prepare_atif(rules["objective"], source), rules)
+        atif_submission = prepare_submission(
+            prepare_atif(
+                rules["objective"],
+                source,
+                sample=rules["name"],
+                tools=rules["tools"],
+                limitations=rules["limitations"],
+            ),
+            rules,
+        )
+        name = "Révision / 東京  A"
+        max_name = "é" * 128
+        trace = receipt("traces")
+        page = {"items": [], "next_cursor": None}
+        with backend([trace, trace, trace, page]) as (client, calls):
+            client.upload(submission)
+            client.upload(submission, run_name=name, idempotency_key="named-import")
+            client.upload_atif(source, rules, run_name=max_name)
+            client.request("traces.list", {"run_name": name, "limit": 1})
+            legacy = {
+                "submission": submission,
+                "agent_version": None,
+                "case_id": None,
+                "tags": [],
+            }
+            self.assertEqual(
+                [call["data"] for call in calls],
+                [
+                    {"action": "traces.import", "data": legacy},
+                    {"action": "traces.import", "data": dict(legacy, run_name=name)},
+                    {
+                        "action": "traces.import",
+                        "data": dict(
+                            legacy, submission=atif_submission, run_name=max_name
+                        ),
+                    },
+                    {"action": "traces.list", "data": {"run_name": name, "limit": 1}},
+                ],
+            )
+            self.assertEqual(calls[1]["key"], "named-import")
+            self.assertTrue(calls[3]["path"].endswith("/sdk/trajectory/read/"))
+            for name in ("", " ", " padded", "padded\t", "x" * 129, 42):
+                with self.subTest(name=name), self.assertRaises(ValidationError):
+                    client.upload(submission, run_name=name)
+                with self.subTest(name=name), self.assertRaises(ValidationError):
+                    client.request("traces.list", {"run_name": name})
+            with self.assertRaises(ValidationError):
+                client.request("traces.list", {"run_name": None})
+            self.assertEqual(len(calls), 4)
+
     def test_raw_audit_cannot_claim_to_be_confirmed(self):
         trace_id = receipt("traces")["id"]
         value = review_payload(trace_id)

@@ -245,8 +245,13 @@ rewrite parent IDs. Such empty capture is exportable but rejected before Judge.
 ## Python API
 
 `capture(task, *, framework="existing", tracer_provider=None, repo_path=".",
-storage_path=None, tools=None, requirements=None, limits=None)` returns a one-shot
+storage_path=None, tools=None, requirements=None, limits=None, run_name=None)` returns a one-shot
 `CaptureSession`; construction validates local options and entry performs setup.
+
+Use `capture(task, run_name="Regression pass 42")` to label an execution. The
+name is saved in capture metadata and reused by automatic upload and recovery.
+It must be 1–128 characters with no surrounding whitespace. Omit it to keep
+the capture and upload unnamed.
 
 | Argument | Meaning |
 | --- | --- |

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ._run_name import validate_run_name
 from .errors import ConfigurationError, ValidationError
 from .evidence.tracking._log_paths import open_verified_log
 from .repository._case_file_directory import pinned_case_directory
@@ -68,23 +69,23 @@ def validate_capture(value: Any, *, redact_sensitive: bool = True) -> dict:
             bounded content for this operation only; existing redaction cannot be undone.
     """
     checked_policy(redact_sensitive)
-    extra = (
-        {"content_privacy"}
-        if isinstance(value, dict) and "content_privacy" in value
-        else set()
-    )
-    if extra and (redact_sensitive or value["content_privacy"] != "raw"):
+    if not isinstance(value, dict):
+        raise ValidationError("Invalid local capture document")
+    extra = value.keys() & {"content_privacy", "run_name"}
+    raw_content = "content_privacy" in extra
+    if raw_content and (redact_sensitive or value["content_privacy"] != "raw"):
         raise ValidationError("Raw capture requires explicit redact_sensitive=False")
     if (
-        not isinstance(value, dict)
-        or set(value) != CAPTURE_FIELDS | extra
+        set(value) != CAPTURE_FIELDS | extra
         or value["schema_version"] != "kuma.capture.v1"
     ):
         raise ValidationError("Invalid local capture document")
+    if "run_name" in extra:
+        validate_run_name(value["run_name"])
     capture_id(value["capture_id"])
     validate_requirements(value["requirements"], redact_sensitive=redact_sensitive)
     local_observation(value["observation"], redact_sensitive=redact_sensitive)
-    if bool(extra) != (value["observation"].get("content_privacy") == "raw"):
+    if raw_content != (value["observation"].get("content_privacy") == "raw"):
         raise ValidationError("Capture privacy lineage is inconsistent")
     integration = value["instrumentation"]
     if (

@@ -246,6 +246,24 @@ class CaptureBoundaryTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             session.bind(str)
 
+    def test_run_name_is_optional_exact_capture_metadata(self):
+        self.assertNotIn("run_name", self.document)
+        name = "Révision / 東京  A"
+        with capture(
+            "Inspect", run_name=name, tracer_provider=object(), **self.options
+        ) as recorded:
+            pass
+        saved, _ = load_capture(recorded.capture_id, **self.options)
+        self.assertEqual(saved, recorded.export())
+        self.assertEqual(saved["run_name"], name)
+        for invalid in ("", " ", " padded", "padded\n", "a" * 129, 123):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                capture("Inspect", run_name=invalid, **self.options)
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                validate_capture(dict(saved, run_name=invalid))
+        with self.assertRaises(ValidationError):
+            validate_capture(dict(saved, run_name=None))
+
     def test_task_rules_reuse_and_detached_exports(self):
         for task in [None, "", " ", "x" * 12001]:
             with (
@@ -731,17 +749,39 @@ class CaptureBoundaryTests(unittest.TestCase):
             self.assertEqual(
                 json.loads(Path(args.output).read_text())["review_status"], "stopped"
             )
+        self.check_named_review(result["capture_id"], document)
+
+    def check_named_review(self, identifier, document):
         from kuma.errors import ProviderError
 
         workspace = Mock()
         workspace.upload.return_value = {"id": "synthetic-trace"}
         workspace.evaluate.return_value = {"requirements_sha256": "f" * 64}
-        with self.assertRaises(ProviderError):
+        name = "Inspection  A"
+        named = dict(document, run_name=name)
+        submission, key = core._review_inputs(
+            document, None, None, accept_media_omission=True
+        )
+        named_submission, named_key = core._review_inputs(
+            named, None, None, accept_media_omission=True
+        )
+        self.assertEqual(named_submission, submission)
+        self.assertNotEqual(named_key, key)
+        with (
+            patch.object(core, "load_capture", return_value=(named, self.directory)),
+            self.assertRaises(ProviderError),
+        ):
             judge_capture(
-                result["capture_id"],
+                identifier,
                 client=SimpleNamespace(trajectory=lambda: workspace),
                 **self.options,
             )
+        workspace.upload.assert_called_once_with(
+            submission, redact_sensitive=True, run_name=name
+        )
+        self.assertEqual(
+            workspace.evaluate.call_args.kwargs["idempotency_key"], named_key
+        )
 
     def check_cli_collision(self, args, state):
         """Retain a paid response across a later output collision without changing its key."""

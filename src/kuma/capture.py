@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ._run_name import validate_run_name
 from .capture_instrumentation import prepare_instrumentation, validate_framework
 from .capture_privacy import redact_capture_json
 from .capture_store import (
@@ -125,6 +126,7 @@ class CaptureSession:
         tools: list[dict] | None = None,
         requirements: dict | None = None,
         limits: TraceEvidenceLimits | None = None,
+        run_name: str | None = None,
         redact_sensitive: bool = True,
         auto_upload: bool | None = None,
         persist: str | None = None,
@@ -140,6 +142,7 @@ class CaptureSession:
             tools: Complete declared tool policies, None for unknown or [] for no tools.
             requirements: Advanced v1 rules matching the task; mutually exclusive with tools.
             limits: TraceEvidenceLimits or None for observation defaults; at least 2048 bytes.
+            run_name: Optional exact name saved with the capture and reused on upload.
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
@@ -166,6 +169,7 @@ class CaptureSession:
         self.upload_status = "disabled"
         self.upload_error: str | None = None
         self.uploaded_trace_id: str | None = None
+        self._run_name = None if run_name is None else validate_run_name(run_name)
         self._redact_sensitive = redact_sensitive
         self._requirements = _profile(
             task, tools, requirements, redact_sensitive=redact_sensitive
@@ -263,6 +267,8 @@ class CaptureSession:
                 "observation": observation,
                 "instrumentation": self._instrumentation,
             }
+            if self._run_name is not None:
+                self._document["run_name"] = self._run_name
             if not self._redact_sensitive:
                 self._document["content_privacy"] = "raw"
             with warned_substep():
@@ -375,7 +381,7 @@ class CaptureSession:
 
         Returns:
             Detached kuma.capture.v1 dict containing the task, observation, instrumentation
-            and capture_id; may be available even when the local save failed.
+            and capture_id, plus run_name if supplied; may be available even when the local save failed.
         Raises:
             ConfigurationError: Finalization has not produced a document; no synthetic
                 successful capture is returned.
@@ -438,6 +444,7 @@ def capture(
     tools: list[dict] | None = None,
     requirements: dict | None = None,
     limits: TraceEvidenceLimits | None = None,
+    run_name: str | None = None,
     redact_sensitive: bool = True,
     auto_upload: bool | None = None,
     persist: str | None = None,
@@ -462,6 +469,8 @@ def capture(
             the original task; mutually exclusive with tools. No JSON file required.
         limits: TraceEvidenceLimits or None for existing observation limits. Omissions
             and zero capture remain visible; no hidden whole-field truncation.
+        run_name: Optional exact execution name, 1..128 characters with no surrounding
+            whitespace. None leaves the capture and upload unnamed.
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; emits RawContentWarning first.
             Existing redaction cannot be undone.
@@ -492,6 +501,7 @@ def capture(
         tools=tools,
         requirements=requirements,
         limits=limits,
+        run_name=run_name,
         redact_sensitive=redact_sensitive,
         auto_upload=auto_upload,
         persist=persist,
@@ -579,6 +589,8 @@ def _review_inputs(
         document["observation"], profile, redact_sensitive=redact_sensitive
     )
     seed = {"capture_id": document["capture_id"], "submission": submission}
+    if "run_name" in document:
+        seed["run_name"] = document["run_name"]
     if not redact_sensitive:
         seed["redact_sensitive"] = False
     if accept_media_omission:
@@ -646,7 +658,10 @@ def judge_capture(
     )
     preflight_capture_write(directory)
     workspace = (KumaClient() if client is None else client).trajectory()
-    uploaded = workspace.upload(submission, redact_sensitive=redact_sensitive)
+    metadata = {"run_name": document["run_name"]} if "run_name" in document else {}
+    uploaded = workspace.upload(
+        submission, redact_sensitive=redact_sensitive, **metadata
+    )
     review = workspace.evaluate(
         uploaded["id"],
         idempotency_key=key,
