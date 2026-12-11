@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from typing import Any
 
 from .capture import export_capture, judge_capture
 from .capture_store import list_captures, output_target
 from .client import DEFAULT_BASE_URL, KumaClient
-from .errors import ValidationError
+from .errors import KumaTimeoutError, ValidationError
 from .repository.case_artifact_io import _unique_object
 from .trajectory_privacy import REMOTE_WARNING, privacy_operation
 from .trajectory_requirements import validate_requirements
@@ -68,9 +69,45 @@ def cmd_capture_export(args: argparse.Namespace) -> int:
 
 def cmd_capture_judge(args: argparse.Namespace) -> int:
     """Select explicit CLI privacy policy before reading rules or reserving output."""
-    return _judge(
-        args, redact_sensitive=not getattr(args, "no_redact_sensitive", False)
-    )
+    try:
+        return _judge(
+            args, redact_sensitive=not getattr(args, "no_redact_sensitive", False)
+        )
+    except KumaTimeoutError as error:
+        from .trajectory_async import operation_id
+
+        try:
+            identity = operation_id(error.details.get("operation_id"))
+        except ValidationError:
+            pass  # A pre-acceptance/legacy timeout has no validated recovery UUID.
+        else:
+            print(json.dumps({"operation_id": identity}), file=sys.stderr)
+        raise
+
+
+def _limits(path: str | None) -> dict | None:
+    """Read only the explicitly selected small JSON budget object, before any HTTP.
+
+    UTF-8 JSON is limited to4096 bytes with unique keys. The selected engine's
+    existing strict validator subsequently checks types/ranges before upload.
+    Failure messages never include paths, source bytes or parser exceptions.
+    """
+    if path is None:
+        return None
+    failed = False
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+        if not isinstance(data, dict):
+            raise ValueError
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        failed = True
+    if failed:
+        raise ValidationError("L1 limits must be a bounded readable UTF-8 JSON object")
+    return data
 
 
 @privacy_operation(
@@ -99,6 +136,9 @@ def _judge(args: argparse.Namespace, *, redact_sensitive: bool) -> int:
             idempotency_key=args.idempotency_key,
             accept_media_omission=not args.reject_media,
             redact_sensitive=redact_sensitive,
+            engine=getattr(args, "engine", "legacy"),
+            limits=_limits(getattr(args, "limits", None)),
+            wait_timeout=getattr(args, "wait_timeout", None),
         )
         publish(result)
     scope = result.get("coverage", {}).get("media_omission")
@@ -134,7 +174,8 @@ def add_capture_parser(subparsers: Any) -> None:
     )
     commands = captures.add_subparsers(dest="captures_command", required=True)
     uploaded = commands.add_parser(
-        "upload", help="explicitly resume saved redacted capture upload; no Judge"
+        "upload",
+        help="upload or resume a saved capture under matching browser consent; no Judge",
     )
     uploaded.add_argument("capture_id")
     uploaded.add_argument("--repo-path", default=".")
@@ -172,7 +213,26 @@ def add_capture_parser(subparsers: Any) -> None:
     judged.add_argument(
         "--base-url", help="public Kuma Backend URL; never a model-provider URL"
     )
-    judged.add_argument("--timeout", type=float, default=180)
+    judged.add_argument(
+        "--engine",
+        choices=("legacy", "l1"),
+        default="legacy",
+        help="legacy v4 (default) or explicit native L1 v5; no paid fallback",
+    )
+    judged.add_argument(
+        "--limits", help="L1-only UTF-8 JSON budget object, at most4096 bytes"
+    )
+    judged.add_argument(
+        "--wait-timeout",
+        type=float,
+        help="L1-only positive finite local wait seconds; default660 includes queue time",
+    )
+    judged.add_argument(
+        "--timeout",
+        type=float,
+        default=180,
+        help="per-HTTP request seconds, not the server execution or total wait budget",
+    )
     judged.set_defaults(func=cmd_capture_judge)
     for command in (listed, exported, judged):
         command.add_argument(

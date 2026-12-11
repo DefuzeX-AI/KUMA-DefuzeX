@@ -13,19 +13,17 @@
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">Simplified Chinese</a>
 </p>
 
-KUMA is a framework-neutral Python SDK for evaluating AI Agents. It delivers a
-test Case as step-by-step Inputs, captures bounded Evidence, and produces a
-Judgment through official or custom Providers. KUMA does not run your Agent or
-expose private evaluation logic.
+KUMA captures your Agent's normal execution locally, then lets you explicitly
+upload and review that trajectory. Local capture needs no Kuma Key. Remote review
+requires a suitable key and can incur a Judge charge; capture does not start it
+automatically. Optional CaseGen and Run workflows remain available. KUMA does not
+run your Agent or expose private evaluation logic.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
-  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA workflow: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Optional local observation does not use Case or Judge.">
-</picture>
 
 ## What you can do
 
-- Run repeatable Case-to-Judgment evaluations.
+- Capture real execution, retain it locally, and explicitly review the same trace.
+- Optionally run repeatable Case-to-Judgment evaluations.
 - Use official services or custom Case and Judge Providers, including fully
   local workflows.
 - Capture structured Evidence from results, file changes, logs, and optional
@@ -66,7 +64,7 @@ In another process:
 
 ```sh
 python -m kuma captures export cap_REPLACE_WITH_PRINTED_ID --output capture.json
-python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
+python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
 ```
 
 Only explicit Judge needs `KUMA_API_KEY` and can settle the existing Judge fee.
@@ -81,22 +79,29 @@ upload but does not disable local saving. Read the
 [privacy boundary](docs/capture-lifecycle.md#explicit-original-content).
 Previously redacted data cannot be recovered.
 
-## Trajectory Judge: one Kuma Key
+## Review the captured trajectory (0.9.0)
 
-From 0.4.0, review an existing trace without generating Cases or rerunning the Agent.
-Set `KUMA_API_KEY` with `sdk:observe` and `judge:run`; no model or storage key is needed.
+Set a KUMA credential with `sdk:observe` and `judge:run`. Browser upload consent
+alone is not Judge permission. One explicit entry accepts a local capture ID,
+an owned stored trace ID, or a known native L1 operation UUID (status-only recovery):
 
 ```python
 from kuma import KumaClient
 
-workspace = KumaClient().trajectory()
-trace = workspace.upload_atif(atif_document, requirements)
-review = workspace.evaluate(trace["id"], idempotency_key="my-run-001-review-01")
+review = KumaClient(timeout=30).review(recorded.capture_id, redact_sensitive=False)
+# Already uploaded: review = client.review(trace_id, redact_sensitive=False)
+# Known native UUID: client.review(operation_id, redact_sensitive=False)
 ```
 
-[Quick start, task/tool template and runnable example](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/trajectory-platform.md).
-Only completed validated reviews settle the configured Judge fee. Reuse the same key/input
-on timeout. Reports preserve source locations, unknowns, normal retries and actual coverage.
+The call deliberately permits originals for this operation and may settle the
+configured Judge fee only for a completed validated review. Completed is not Agent
+Pass. Keep the same source, normalized budgets, raw/media modes and logical key
+after timeout; known UUID recovery never starts another review. No automatic paid
+Judge, fallback, new key, remote cancel or Agent rerun is introduced.
+
+0.9.0 is a minor update: the existing upgrade reminder does not install anything
+or interrupt work. Old APIs/signatures/default engines/keys remain supported.
+See [the single review contract](docs/trajectory-platform.md).
 
 ## Quick start
 
@@ -149,3 +154,33 @@ reparse points, reporting incomplete capture. An explicitly configured external
 ## Project
 
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
+
+## Optional CaseGen
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
+  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA workflow: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Optional local observation does not use Case or Judge.">
+</picture>
+
+Optional CaseGen workflow; not required to capture and review an Agent you already run.
+
+## Compatibility and historical reference
+
+The following older analysis workflow remains supported, not recommended for new orchestration.
+
+## Trajectory Judge: one Kuma Key
+
+From 0.4.0, review an existing trace without generating Cases or rerunning the Agent.
+Set `KUMA_API_KEY` with `sdk:observe` and `judge:run`; no model or storage key is needed.
+
+```python
+from kuma import KumaClient
+
+workspace = KumaClient().trajectory()
+trace = workspace.upload_atif(atif_document, requirements)
+review = workspace.evaluate(trace["id"], idempotency_key="my-run-001-review-01")
+```
+
+[Quick start, task/tool template and runnable example](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/trajectory-platform.md).
+Only completed validated reviews settle the configured Judge fee. Reuse the same key/input
+on timeout. Reports preserve source locations, unknowns, normal retries and actual coverage.

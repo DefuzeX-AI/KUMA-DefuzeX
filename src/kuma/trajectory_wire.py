@@ -7,11 +7,13 @@ import json
 import re
 from typing import Any
 
+from . import trajectory_async, trajectory_l1, trajectory_reports
 from ._json_values import detach_json
 from .errors import ProviderError
 from .repository.case_artifact_io import _unique_object
 from .repository.privacy import scan_sensitive_json
 from .trajectory_identity import validate_review_identity
+from .trajectory_l1_labels import feedback as validate_l1_feedback
 from .trajectory_media import validate_media_assessment, validate_media_coverage
 from .trajectory_storage import ACTIONS as STORAGE_ACTIONS
 from .trajectory_storage import validate_storage_result
@@ -296,6 +298,12 @@ def _result(
             allow_nan=False,
         ).encode("utf-8")
         _require(hashlib.sha256(encoded).hexdigest() == result["content_sha256"])
+        _get_review(
+            result,
+            kind,
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+        )
     elif action == "reviews.run":
         fields |= _review(result, data, accept_media_omission=accept_media_omission)
         if "content_privacy" in result:
@@ -363,12 +371,30 @@ def _scoped_result(result: dict, kind: str, *, accept_media_omission: bool) -> N
                 )
 
 
+def _l1_scope(result: dict, payload: dict, *, accept_media_omission: bool) -> None:
+    """Require explicit native text-only scope and matching selected read capability."""
+    trajectory_l1.coverage(payload.get("coverage"))
+    media = "media_omission" in payload["coverage"]
+    _require(("review_scope" in payload) == media)
+    if "summary" in result:
+        _require(("review_scope" in result["summary"]) == media)
+        if media:
+            _require(result["summary"]["review_scope"] == "text_and_structure")
+    if media:
+        _require(
+            accept_media_omission and payload["review_scope"] == "text_and_structure"
+        )
+
+
 def _scoped_review(result: dict, payload: dict, *, accept_media_omission: bool) -> None:
     """Bind a review's scope, physical coverage and unknown-only public assessment.
 
     Shared by run/get and decoded export; immutable bytes and raw model audit are
     never changed. Missing or contradictory scope is rejected before presentation.
     """
+    if payload.get("review_engine") == "kuma.l1.v1":
+        _l1_scope(result, payload, accept_media_omission=accept_media_omission)
+        return
     if isinstance(payload.get("report"), dict):
         _require(
             ("media_omission" in payload.get("coverage", {}))
@@ -405,7 +431,12 @@ def _scoped_review(result: dict, payload: dict, *, accept_media_omission: bool) 
 
 
 def validate_export_scope(
-    raw: bytes, kind: str, *, accept_media_omission: bool, redact_sensitive: bool = True
+    raw: bytes,
+    kind: str,
+    *,
+    accept_media_omission: bool,
+    redact_sensitive: bool = True,
+    document_id: str | None = None,
 ) -> None:
     """Validate report-dependent decoded exports after digest verification without rewriting bytes.
 
@@ -427,6 +458,18 @@ def validate_export_scope(
         if scan_sensitive_json(payload, location="trajectory_export"):
             _require(not redact_sensitive and payload.get("content_privacy") == "raw")
         if kind in {"reviews", "experiments", "feedback"}:
+            if kind == "reviews":
+                _review_version(payload)
+                if (
+                    payload.get("review_engine") == "kuma.l1.v1"
+                    and document_id is not None
+                ):
+                    _require(
+                        payload["trace_id"].split(".", 1)[0]
+                        == document_id.split(".", 1)[0]
+                    )
+            if kind == "feedback":
+                validate_l1_feedback(payload, trajectory_l1.CATEGORY_LAYERS)
             _scoped_result(
                 {"payload": payload}, kind, accept_media_omission=accept_media_omission
             )
@@ -470,7 +513,25 @@ def validate_response(
         )
         result = value["result"]
         _require(type(accept_media_omission) is bool and type(redact_sensitive) is bool)
-        if action in STORAGE_ACTIONS:
+        if action in trajectory_reports.READ_ACTIONS | trajectory_reports.WRITE_ACTIONS:
+            trajectory_reports.result(
+                result,
+                action,
+                data,
+                media=accept_media_omission,
+                privacy=redact_sensitive,
+            )
+        elif action == "reviews.start":
+            result = trajectory_async.start_record(result)
+        elif action == "reviews.status":
+            result = trajectory_async.status_record(result, data["operation_id"])
+            if result["status"] == "succeeded":
+                _l1_review(
+                    result["result"],
+                    accept_media_omission=accept_media_omission,
+                    redact_sensitive=redact_sensitive,
+                )
+        elif action in STORAGE_ACTIONS:
             validate_storage_result(action, data, result)
         else:
             _result(
@@ -487,3 +548,86 @@ def validate_response(
             "Invalid trajectory workspace response", code="invalid_response"
         )
     return result
+
+
+def _review_version(payload: dict) -> None:
+    """Select explicit native v5 validation without rewriting any legacy artifact.
+
+    Arbitrary source dictionaries are not inspected; only the reserved review
+    report/engine slots select this branch. Unknown claimed versions fail closed.
+    """
+    report = payload.get("report")
+    version = report.get("schema_version") if isinstance(report, dict) else None
+    if (
+        "review_engine" in payload
+        or "execution_sha256" in payload
+        or version == trajectory_l1.REPORT_VERSION
+    ):
+        trajectory_l1.review_payload(payload)
+    elif version is not None:
+        _require(
+            version in {"kuma.quality_agent_report.v3", "kuma.quality_agent_report.v4"}
+        )
+
+
+def _get_review(
+    result: dict, kind: str, *, accept_media_omission: bool, redact_sensitive: bool
+) -> None:
+    """Check reserved report fields of an already digest-bound saved review only."""
+    if kind == "feedback":
+        validate_l1_feedback(result["payload"], trajectory_l1.CATEGORY_LAYERS)
+    if kind != "reviews":
+        return
+    _review_version(result["payload"])
+    if result["payload"].get("review_engine") == "kuma.l1.v1":
+        _l1_review(
+            {key: value for key, value in result.items() if key != "payload"}
+            | result["payload"],
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+        )
+
+
+def _l1_review(
+    result: dict, *, accept_media_omission: bool, redact_sensitive: bool
+) -> None:
+    """Bind one async terminal artifact to owner coordinates, exact digest and selected modes."""
+    _receipt(result, "reviews")
+    _privacy_result(result, redact_sensitive=redact_sensitive)
+    payload = {
+        key: value
+        for key, value in result.items()
+        if key not in {"id", "kind", "content_sha256", "summary"}
+    }
+    trajectory_l1.review_payload(payload)
+    summary = result["summary"]
+    trajectory_l1._keys(
+        summary,
+        {"trace_id", "review_status", "execution_sha256"},
+        {
+            "name",
+            "task_type",
+            "agent_version",
+            "agent_identity",
+            "content_privacy",
+            "review_scope",
+        },
+    )
+    _require(summary["review_status"] == payload["review_status"])
+    for name in ("name", "task_type"):
+        if name in summary:
+            _require(isinstance(summary[name], str))
+    if "agent_version" in summary:
+        _require(summary["agent_version"] == payload["agent_version"])
+    _require(result["id"].split(".", 1)[0] == payload["trace_id"].split(".", 1)[0])
+    _require(summary["execution_sha256"] == payload["execution_sha256"])
+    _require(summary["trace_id"] == payload["trace_id"])
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    _require(hashlib.sha256(encoded).hexdigest() == result["content_sha256"])
+    _scoped_result(result, "reviews", accept_media_omission=accept_media_omission)

@@ -191,7 +191,10 @@ class CaptureBoundaryTests(unittest.TestCase):
             client = Mock()
             submission, _ = core._review_inputs(raw, None, None, redact_sensitive=False)
             client.trajectory.return_value.upload.return_value = {"id": "synthetic-id"}
-            review = {"requirements_sha256": submission["requirements_sha256"]}
+            review = {
+                "trace_id": "synthetic-id",
+                "requirements_sha256": submission["requirements_sha256"],
+            }
             client.trajectory.return_value.evaluate.return_value = review
             with patch.object(core, "save_review") as saved:
                 self.assertEqual(
@@ -207,7 +210,8 @@ class CaptureBoundaryTests(unittest.TestCase):
                     self.directory, review, redact_sensitive=False
                 )
             client.trajectory.return_value.evaluate.return_value = {
-                "requirements_sha256": "wrong"
+                "trace_id": "synthetic-id",
+                "requirements_sha256": "wrong",
             }
             with self.assertRaises(core.ProviderError):
                 judge_capture(
@@ -774,7 +778,10 @@ class CaptureBoundaryTests(unittest.TestCase):
 
         workspace = Mock()
         workspace.upload.return_value = {"id": "synthetic-trace"}
-        workspace.evaluate.return_value = {"requirements_sha256": "f" * 64}
+        workspace.evaluate.return_value = {
+            "trace_id": "synthetic-trace",
+            "requirements_sha256": "f" * 64,
+        }
         with self.assertRaises(ProviderError):
             judge_capture(
                 result["capture_id"],
@@ -893,6 +900,11 @@ class InstrumentationBoundaryTests(unittest.TestCase):
 
 def load_tests(loader, standard_tests, pattern):
     """Retain base checks and run public actual OTel lifecycle checks when opted in."""
+    from verify_review import CaptureReviewCompatibilityTests
+
+    standard_tests.addTests(
+        loader.loadTestsFromTestCase(CaptureReviewCompatibilityTests)
+    )
     if os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1":
         root = Path(__file__).resolve().parent
         for name in (

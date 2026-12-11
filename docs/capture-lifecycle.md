@@ -1,8 +1,41 @@
 # Capture normal Agent execution, export, then Judge
 
-Capture was introduced in KUMA 0.5.0. This guide describes the current source
-candidate, including the unpublished PR182 interface; official0.7.5 does not yet
-contain its new defaults, mask hook or versioned upload consent.
+## Recommended capture-to-review workflow
+
+**KUMA 0.9.0 adds KumaClient.review and the review command; 0.8.x does not
+include them.** Capture locally without credentials, then explicitly
+review that saved trajectory. No automatic paid Judge runs after capture.
+
+```python
+from kuma import KumaClient, capture
+
+with capture(task, framework="langgraph", persist="local") as recorded:
+    answer = my_agent.invoke({"messages": [("user", task)]})
+review = KumaClient(timeout=30).review(recorded.capture_id, redact_sensitive=False)
+```
+
+```sh
+python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
+```
+
+Local capture/export retain plaintext after user mask/block exclusions; they do
+not require login or authorize remote egress. The explicit review call needs the
+existing upload/Judge scopes and original-content choice. Browser upload consent
+alone cannot authorize Judge. Remote protection/media flags remain True/True by
+default; neither a local setting nor the source ID bypasses them.
+
+The same method reviews an already stored trace ID or resumes a known public
+native L1 operation UUID, not a classic Case/Judge UUID. Recovery performs only
+status reads. ATIF/Mapping/path inputs
+are not guessed; explicitly upload ATIF first and pass its trace ID. See the
+[single review contract](api-reference.md#kumaclientreview) and
+[source/recovery guide](trajectory-platform.md) for parameters and shortest examples.
+Legacy helper/CLI details and version migrations are collected at the end.
+
+Capture was introduced in KUMA 0.5.0. Official 0.8.0 includes content-preserving
+defaults, mask/block interfaces and versioned upload consent; historical 0.7.5
+used protected collection defaults. Private native L1 review methods are not
+part of the published 0.8.0 SDK; see the [review entry-point matrix](trajectory-platform.md#choose-a-review-entry-point).
 
 Opt in once around your normal Agent call. KUMA wires the selected supported
 instrumentation, records actual ended calls and saves a local capture. Content is
@@ -239,8 +272,8 @@ Install the extra matching your Agent, for example:
 python -m pip install -e ".[capture-langgraph]"
 ```
 
-Run that command from this source checkout; it is not a claim that these candidate
-features are available in the current PyPI package. Keep your Agent's normal
+Run that command from this source checkout, or install the matching extra from
+the released package. Keep your Agent's normal
 model/tool configuration. Wrap its ordinary invocation:
 
 ```python
@@ -295,23 +328,6 @@ Changing only the output filename does not request a new review. Changing rules 
 explicitly selecting a new `--idempotency-key` does. Existing service idempotency
 protects the same logical request; KUMA does not retry model calls automatically.
 
-## Review scope and recovery in 0.6.0
-
-`judge_capture` and `kuma captures judge` now permit bounded text-and-structure
-review by default. Recognized unsupported media is omitted only from model input;
-the captured document and trace export stay unchanged. The CLI prints
-`review_scope="text_and_structure"` and `media_understanding="not_performed"`
-when omission occurred. A completed restricted report does not mean visual/audio
-content was understood or all original source was reviewed. Inspect the report's
-`coverage.media_omission` ranges and limitations.
-
-Use Python `accept_media_omission=False` or CLI `--reject-media` for legacy
-rejection and legacy automatic key derivation. The new automatic key includes the
-mode; changing mode is a different logical review and may incur another fixed
-Judge fee. An explicitly supplied key must keep its original mode on recovery;
-a mismatch conflicts rather than silently re-evaluating. Unsafe or pure-media
-inputs stop without model work or a Judge charge. This does not change capture
-instrumentation or promise visibility into uninstrumented activity.
 
 ## Worker threads and existing servers
 
@@ -462,16 +478,7 @@ refer only to retained actual model/tool/other spans, not inferred activity.
 exports the durable task-bound document to a new caller-selected file and returns
 its absolute Path. The parent must exist; existing/link/unsafe paths are rejected.
 
-`judge_capture(identifier, *, repo_path=".", storage_path=None, client=None,
-requirements=None, idempotency_key=None)` explicitly returns a completed/stopped
-public review and retains the validated response locally. identifier is a local
-capture ID; client is an optional KumaClient, default ordinary Kuma credentials.
-requirements optionally adds known rules while retaining the original task.
-idempotency_key is optional8..200 ASCII letters/digits/`._:-`, first character
-alphanumeric; None derives the stable key. Empty evidence, malformed key, invalid
-rules and currently unwritable result storage are rejected before upload/Judge.
-The returned rules hash must match the submitted task/rules. Auth/scopes, credit,
-timeout and service failures retain existing `KumaError` behavior, no hidden retries.
+
 
 ## Installed CLI contract
 
@@ -483,20 +490,12 @@ working from another directory. There is no daemon, remote collector or database
 | --- | --- |
 | `captures list` | Optional `--limit` integer1..100, default20. Prints only local summaries. An absent/unreadable store fails clearly without creating one. |
 | `captures export ID` | Required local ID and `--output` new path. Writes complete `kuma.capture.v1` JSON atomically; no overwrite, network or fee. |
-| `captures judge ID` | Required local ID and `--output` new path. Optional `--idempotency-key`, `--requirements` advanced UTF-8 JSON file ≤256KiB, `--base-url` public Kuma Backend URL (or KUMA_BASE_URL/default hosted URL), and `--timeout` positive finite per-request seconds, default180. Never a model-provider URL. |
+| `captures upload ID` | Explicit upload/resume under matching acknowledged browser consent, using the saved raw/protected marker and stable sidecar. No Judge; status/trace ID only. |
 
-Judge CLI preflights its output and SDK result-store write permission before paid
-work. A future disk fault/collision can still occur. The validated review is kept
-in external capture storage before publishing the requested output; an output
-collision never replaces another file. Recover with the same capture/rules/key and
-a new output path. If even local retention fails, the completed server review is
-recoverable using that same logical request. No later output failure refunds an
-already completed review or silently requests another one.
+These capture utilities remain current. Use the recommended `review` command
+above for new analysis; the supported older `captures judge` contract is in the
+final compatibility section. Local list/export requires no login or network.
 
-CLI exit0 means successful local operation or completed review; it is not a task
-success verdict. Judge exit2 saves an explicit stopped report/coverage; exit1 is a
-safe local/API failure. Invalid command syntax uses normal argparse exit2. Output
-filenames, rule files and credentials are never automatically discovered.
 
 ## Durable data, privacy and evidence gaps
 
@@ -527,13 +526,28 @@ behavior. No capture content or raw native errors are printed in CLI summaries.
 Context loss, hidden/unrecorded bodies, filtered fields and sampling are not proof
 that an Agent avoided tools or succeeded. Review the recorded scope and gaps.
 
+<a id="explicit-original-content"></a>
+
 ## Local retention versus explicit remote original content
 
-Historical official0.7.0 through0.7.5 collection used protected defaults and an
-explicit raw opt-out. That is **not** the current source candidate's collection
-default: capture/observe/wrapper accept None (default) or False and retain content
+Capture/observe/wrapper accept None (default) or False and retain content
 subject to mask/block and structural limits; True raises a migration error before
 retention. Local export/save/ATIF/prepare inherit the stored marker when omitted.
+
+### Privacy and upload authority by operation
+
+| Operation | Content choice | Remote authority |
+| --- | --- | --- |
+| `capture`, `observe`, wrapper capture | Omit `redact_sensitive` in new collection examples; None/False retains content subject to mask/block. True raises a migration error. | Capture saves plaintext locally; observe is nonpersistent. Neither grants upload or Judge permission. |
+| Capture-aware local save/export/ATIF/prepare | Omitted flag inherits the stored marker; no second built-in scan or restoration of missing content. | No upload or Judge. |
+| `upload_capture(cap_id)` / `captures upload` | Uses the stored document and stable consent-bound sidecar; returns upload status and trace ID. | Matching acknowledged browser consent is required; raw needs `user_rules_v1`. A manual key alone is insufficient. |
+| `workspace.upload(submission)` / remote read or Judge | Strict bool default True; explicit False permits original content for that operation only. | Existing scopes/owner checks apply. Explicit upload is not browser auto-upload consent; Judge is a separate paid request. |
+
+`persist="local"` (or the same environment opt-out) is a hard veto on automatic
+upload for that capture, even with `auto_upload=True`; it does not stop local
+saving or later explicit operations. `upload_or_local` preserves the existing
+consent decision and cannot override `auto_upload=False`. These are compatibility
+controls, not interchangeable guarantees of successful upload.
 
 Remote low-level workspace operations and `judge_capture` keep their independent
 strict-Boolean policy: default True protects/rejects raw input, and False explicitly
@@ -634,3 +648,111 @@ HTTP recovery against a recorded synthetic protocol response. Set
 `KUMA_RUN_INSTRUMENTATION_TESTS=1` for the optional real matrix; skipped optional
 tests are not a successful integration run. The HTTP fixture is a protocol test,
 not an actual quality assessment of the sample arithmetic task or live billing.
+
+## Compatibility and historical reference
+
+The following supported helper/CLI contracts and dated migration notes are kept
+for existing callers, with original anchors and parameters. They are not the
+recommended new review workflow, and no removal date or warning is introduced.
+Current raw/media/owner/size and charging restrictions above remain binding.
+
+### Review scope and recovery in 0.6.0
+
+`judge_capture` and `kuma captures judge` now permit bounded text-and-structure
+review by default. Recognized unsupported media is omitted only from model input;
+the captured document and trace export stay unchanged. The CLI prints
+`review_scope="text_and_structure"` and `media_understanding="not_performed"`
+when omission occurred. A completed restricted report does not mean visual/audio
+content was understood or all original source was reviewed. Inspect the report's
+`coverage.media_omission` ranges and limitations.
+
+Use Python `accept_media_omission=False` or CLI `--reject-media` for legacy
+rejection and legacy automatic key derivation. The new automatic key includes the
+mode; changing mode is a different logical review and may incur another fixed
+Judge fee. An explicitly supplied key must keep its original mode on recovery;
+a mismatch conflicts rather than silently re-evaluating. Unsafe or pure-media
+inputs stop without model work or a Judge charge. This does not change capture
+instrumentation or promise visibility into uninstrumented activity.
+
+### Legacy capture review helper
+
+`judge_capture(identifier, *, repo_path=".", storage_path=None, client=None,
+requirements=None, idempotency_key=None, accept_media_omission=True,
+redact_sensitive=True, engine="legacy", limits=None, wait_timeout=None)` explicitly returns a completed/stopped
+public review and retains the validated response locally. identifier is a local
+capture ID; client is an optional KumaClient, default ordinary Kuma credentials.
+requirements optionally adds known rules while retaining the original task.
+idempotency_key is optional8..200 ASCII letters/digits/`._:-`, first character
+alphanumeric; None derives the stable key. Empty evidence, malformed key, invalid
+rules and currently unwritable result storage are rejected before upload/Judge.
+The returned rules hash must match the submitted task/rules. Auth/scopes, credit,
+timeout and service failures retain existing `KumaError` behavior, no hidden retries.
+
+The additive compatibility engine/limits/wait parameters are available in0.9.0,
+not0.8.x. Existing calls default to genuine legacy v4 with
+unchanged automatic keys. `engine="l1"` selects the existing native start/wait
+workflow and returns genuine v5; it does not change capture or upload consent.
+Only L1 permits `limits` (the existing five strict budgets) and `wait_timeout`;
+legacy rejects either non-None option before upload. Omitted wait uses660 local
+seconds including queue time; a client timeout still bounds each HTTP request.
+The [entry-point matrix](trajectory-platform.md#choose-a-review-entry-point)
+explains the separate engine versions and published availability.
+
+For0.9.0 compatibility callers (an explicit paid request, with deliberate original
+content permission):
+
+```python
+review = judge_capture(
+    recorded.capture_id, engine="l1", limits={"seconds": 600},
+    wait_timeout=660, redact_sensitive=False,
+)
+```
+
+L1 automatic keys include the engine and normalized default-filled limits as well
+as immutable capture/submission/privacy/media choices. Manual keys stay verbatim:
+allocate a distinct logical key for another engine, and never select a fresh key
+merely to recover. An explicit repeated helper call uploads identical source and
+re-enters the same durable start key; it does not automatically resend on error.
+After known acceptance, timeout `details["operation_id"]` retains the public UUID;
+existing `workspace.review_status` / `wait_review` can recover without starting
+work. The CLI prints only that safe UUID on stderr when available. Unknown start
+acceptance has no fabricated UUID: explicitly reuse the same input/key/modes.
+Cancellation stops waiting, not the server. A failed local result save does not
+undo a completed review. There is no new sidecar or implicit paid retry.
+
+### Legacy capture Judge CLI
+
+Shared local path options remain in [Installed CLI contract](#installed-cli-contract).
+
+| Command | Arguments and behavior |
+| --- | --- |
+| `captures judge ID` | Required local ID and `--output` new path. Optional `--idempotency-key`, `--requirements` advanced UTF-8 JSON file ≤256KiB, `--base-url` public Kuma Backend URL (or KUMA_BASE_URL/default hosted URL), and `--timeout` positive finite per-request seconds, default180. Never a model-provider URL. |
+
+In0.9.0, `captures judge` adds compatibility options `--engine {legacy,l1}`
+(default legacy), `--limits FILE` (L1-only unique-key UTF-8 JSON object, ≤4096bytes,
+validated against existing budgets) and `--wait-timeout SECONDS` (L1-only positive
+finite total local wait; unset selects660). No upload-only browser grant is
+promoted to `judge:run`; both Judge engines require that existing permission.
+`--no-redact-sensitive` remains explicit original-content intent. No automatic
+paid Judge is introduced.
+
+Judge CLI preflights its output and SDK result-store write permission before paid
+work. A future disk fault/collision can still occur. The validated review is kept
+in external capture storage before publishing the requested output; an output
+collision never replaces another file. Recover with the same capture/rules/key and
+a new output path. If even local retention fails, the completed server review is
+recoverable using that same logical request. No later output failure refunds an
+already completed review or silently requests another one.
+
+CLI exit0 means successful local operation or completed review; it is not a task
+success verdict. Judge exit2 saves an explicit stopped report/coverage; exit1 is a
+safe local/API failure. Invalid command syntax uses normal argparse exit2. Output
+filenames, rule files and credentials are never automatically discovered.
+
+### Historical protected collection defaults
+
+Historical official0.7.0 through0.7.5 collection used protected defaults and an
+explicit raw opt-out. That is **not** the collection default released in 0.8.0:
+capture/observe/wrapper accept None (default) or False and retain content
+subject to mask/block and structural limits; True raises a migration error before
+retention. Local export/save/ATIF/prepare inherit the stored marker when omitted.

@@ -15,16 +15,23 @@ from typing import Any
 
 from .errors import AuthenticationError, KumaError, ProviderError, ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
+from .trajectory_async import _AsyncReviews, operation_id
 from .trajectory_capture import prepare_submission
+from .trajectory_l1 import LIMIT_BOUNDS
 from .trajectory_privacy import REMOTE_WARNING, privacy_operation
+from .trajectory_reports import check_input as check_report_input
 from .trajectory_requirements import validate_requirements
 from .trajectory_storage import check_storage_input
 from .trajectory_wire import export_digest, validate_export_scope, validate_response
 from .transport.backend import _validate_timeout
+from .transport.http import _ResponsePayload, response_request_id, response_support_code
 
 READ_ACTIONS = frozenset(
     {
         "workspace.usage",
+        "reports.get",
+        "reports.list",
+        "reports.export",
         "artifacts.delete_preview",
         "requirements.get",
         "requirements.list",
@@ -32,6 +39,7 @@ READ_ACTIONS = frozenset(
         "traces.list",
         "reviews.get",
         "reviews.list",
+        "reviews.status",
         "datasets.get",
         "datasets.list",
         "experiments.get",
@@ -50,6 +58,7 @@ READ_ACTIONS = frozenset(
 WRITE_ACTIONS = frozenset(
     {
         "artifacts.delete",
+        "reports.create",
         "requirements.save",
         "traces.import",
         "traces.delete",
@@ -133,8 +142,13 @@ def _remote_safe(value: Any, *, redact_sensitive: bool = True) -> dict[str, Any]
     return result
 
 
-def _review_input(value: dict[str, Any]) -> None:
-    """Reject malformed public paid-review identifiers and budgets before HTTP admission."""
+def _review_input(value: dict[str, Any], *, asynchronous: bool = False) -> None:
+    """Validate owned review input before dispatch, retaining separate legacy/L1 budgets.
+
+    The asynchronous selector is internal action dispatch, not a caller-supplied
+    wire flag. New L1 limits count actual aggregate provider calls/bytes; they
+    never widen legacy reviews.run or change its existing request identity.
+    """
     bounds = {
         "decisions": (1, 12),
         "tool_calls": (1, 24),
@@ -143,6 +157,8 @@ def _review_input(value: dict[str, Any]) -> None:
         "source_characters": (1000, 4194304),
         "chunk_characters": (1000, 350000),
     }
+    if asynchronous:
+        bounds = LIMIT_BOUNDS
     identity, limits = value.get("trace_id"), value.get("limits", {})
     if (
         set(value) - {"trace_id", "limits"}
@@ -182,7 +198,25 @@ def _experiment_key(name, dataset_id, trace_id, key, limits, media, privacy):
     )
 
 
-class TrajectoryClient:
+def _workspace_input(action: str, data: dict) -> None:
+    """Check action-specific metadata before authentication or HTTP dispatch."""
+    check_storage_input(action, data)
+    check_report_input(action, data)
+    if action == "traces.delete" and (
+        set(data) != {"id"}
+        or not isinstance(data.get("id"), str)
+        or re.fullmatch(r"[0-9a-f]{64}\.traces\.[0-9a-f]{64}", data["id"]) is None
+    ):
+        raise ValidationError("Trace deletion requires one valid trace ID")
+    if action in {"reviews.run", "reviews.start"}:
+        _review_input(data, asynchronous=action == "reviews.start")
+    if action == "reviews.status":
+        if set(data) != {"operation_id"}:
+            raise ValidationError("Invalid trajectory status input")
+        operation_id(data["operation_id"])
+
+
+class TrajectoryClient(_AsyncReviews):
     """Manage the complete trajectory workflow using an existing KumaClient credential.
 
     All writes/submissions are explicit. observe() and export preparation stay local. Model
@@ -228,7 +262,7 @@ class TrajectoryClient:
                 workspace.usage accepts {}; artifacts.delete_preview requires kind/id;
                 artifacts.delete also requires expected_content_sha256 matching the ID.
                 See the guide for the seven kinds and closed response fields.
-            idempotency_key: Required for reviews.run, 8..200 ASCII letters/digits/._:-.
+            idempotency_key: Required for reviews.run/start, 8..200 ASCII letters/digits/._:-.
                 Reuse unchanged to recover the same logical paid review; never reuse with new input.
             accept_media_omission: Strict bool, default False for legacy raw requests.
                 True permits text-and-structure review and scoped artifact reads; media
@@ -240,10 +274,12 @@ class TrajectoryClient:
             Detached user-owned result from kuma.trajectory_workspace.v1, with no automatic pagination.
         Raises:
             ValidationError: Unsupported action, invalid key or unsafe input before HTTP.
-            ProviderError: Malformed/private/sensitive remote response.
+            ProviderError: Malformed/private/sensitive remote response. Only this
+                response's validated HTTP Request ID is retained for correlation;
+                no remote body or arbitrary diagnostic text is added to the error.
             KumaError: Auth/scope, credits, conflicts, feature, timeout or platform failure.
         Side Effects:
-            One authenticated public Backend POST, no retries. reviews.run may consume the existing
+            One authenticated public Backend POST, no retries. reviews.run/start may consume the existing
             Judge fee only after completion; imports, storage, labels and reads never invoke Judge.
             traces.delete removes only the selected trace, not dependent snapshots or active work.
             artifacts.delete similarly removes only one workspace row; cached operation
@@ -251,22 +287,17 @@ class TrajectoryClient:
             A timeout is an unknown server outcome; retry explicitly with the same key, not a new key.
         """
         if not isinstance(action, str) or action not in READ_ACTIONS | WRITE_ACTIONS | {
-            "reviews.run"
+            "reviews.run",
+            "reviews.start",
         }:
             raise ValidationError("Unsupported trajectory workspace action")
         if type(accept_media_omission) is not bool:
             raise ValidationError("accept_media_omission must be a boolean")
         safe = _safe(data, redact_sensitive=redact_sensitive)
-        check_storage_input(action, safe)
-        if action == "traces.delete" and (
-            set(safe) != {"id"}
-            or not isinstance(safe.get("id"), str)
-            or re.fullmatch(r"[0-9a-f]{64}\.traces\.[0-9a-f]{64}", safe["id"]) is None
-        ):
-            raise ValidationError("Trace deletion requires one valid trace ID")
-        if action == "reviews.run":
-            _review_input(safe)
-        if (action == "reviews.run" or idempotency_key is not None) and (
+        _workspace_input(action, safe)
+        if (
+            action in {"reviews.run", "reviews.start"} or idempotency_key is not None
+        ) and (
             not isinstance(idempotency_key, str)
             or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,199}", idempotency_key)
             is None
@@ -291,16 +322,28 @@ class TrajectoryClient:
             f"/sdk/trajectory/{mode}/",
             command,
             idempotency_key=idempotency_key or "trajectory-" + uuid.uuid4().hex,
-            _expected_status=200,
+            _expected_status=202 if action == "reviews.start" else 200,
+            _deadline=getattr(self, "_trajectory_deadline", None),
         )
-        response = _safe(response, remote=True, redact_sensitive=redact_sensitive)
-        return validate_response(
-            response,
-            action,
-            safe,
-            accept_media_omission=accept_media_omission,
-            redact_sensitive=redact_sensitive,
+        request_id, support_code = (
+            response_request_id(response),
+            response_support_code(response),
         )
+        try:
+            response = _safe(response, remote=True, redact_sensitive=redact_sensitive)
+            checked = validate_response(
+                response,
+                action,
+                safe,
+                accept_media_omission=accept_media_omission,
+                redact_sensitive=redact_sensitive,
+            )
+        except ProviderError as error:
+            error.request_id = request_id
+            raise
+        if action == "reviews.status":
+            return _ResponsePayload(checked, request_id, support_code)
+        return checked
 
     @privacy_operation(REMOTE_WARNING)
     def save_requirements(
@@ -395,6 +438,7 @@ class TrajectoryClient:
             kind,
             accept_media_omission=accept_media_omission,
             redact_sensitive=redact_sensitive,
+            document_id=identity,
         )
         return raw
 
@@ -408,6 +452,7 @@ class TrajectoryClient:
         tags: list[str] | None = None,
         redact_sensitive: bool = True,
         idempotency_key: str | None = None,
+        run_name: str | None = None,
     ) -> dict[str, Any]:
         """Explicitly import a prepared submission with declared version/case/tags; never evaluates it.
 
@@ -421,6 +466,9 @@ class TrajectoryClient:
                 Existing redaction cannot be undone.
             idempotency_key: Optional stable8..200 ASCII request key for unchanged import replay;
                 None retains the existing generated-key behavior. Does not start Judge.
+            run_name: Optional nonblank, safe grouping label, at most 200 characters.
+                None omits the field and preserves legacy import identity. This is not
+                recorded Agent identity or the transient capture session name.
         Returns:
             Owned trace document receipt; unchanged content reuses its content identity.
         Raises:
@@ -453,6 +501,13 @@ class TrajectoryClient:
             raise ValidationError(
                 "Trajectory requirements revision does not match content"
             )
+        if run_name is not None and (
+            not isinstance(run_name, str)
+            or not run_name.strip()
+            or len(run_name) > 200
+            or _safe({"run_name": run_name}) != {"run_name": run_name}
+        ):
+            raise ValidationError("Invalid trajectory run name")
         for text, size in ((agent_version, 80), (case_id, 128)):
             if text is not None and (
                 not isinstance(text, str) or not text.strip() or len(text) > size
@@ -474,6 +529,7 @@ class TrajectoryClient:
                 "agent_version": agent_version,
                 "case_id": case_id,
                 "tags": labels,
+                **({"run_name": run_name} if run_name is not None else {}),
             },
             redact_sensitive=redact_sensitive,
             idempotency_key=idempotency_key,
@@ -489,6 +545,7 @@ class TrajectoryClient:
         case_id: str | None = None,
         tags: list[str] | None = None,
         redact_sensitive: bool = True,
+        run_name: str | None = None,
     ) -> dict[str, Any]:
         """Upload existing ATIF without collecting or executing an Agent.
 
@@ -505,6 +562,8 @@ class TrajectoryClient:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; emits RawContentWarning first.
                 Existing redaction cannot be undone.
+            run_name: Optional nonblank, safe grouping label, at most 200 characters.
+                None preserves legacy omission; no name is inferred from ATIF or capture.
         Returns:
             Owned trace receipt from upload(); no model review is automatically requested.
         Raises:
@@ -531,6 +590,7 @@ class TrajectoryClient:
             case_id=case_id,
             tags=tags,
             redact_sensitive=redact_sensitive,
+            run_name=run_name,
         )
 
     @privacy_operation(REMOTE_WARNING)
@@ -543,7 +603,7 @@ class TrajectoryClient:
         accept_media_omission: bool = True,
         redact_sensitive: bool = True,
     ) -> dict[str, Any]:
-        """Run the private process Judge on one owned stored trace, without running the Agent.
+        """Request legacy v4 Judge on one owned stored trace, without running the Agent.
 
         Args:
             trace_id: Owned document ID returned by upload/list, not a model provider trace URL.

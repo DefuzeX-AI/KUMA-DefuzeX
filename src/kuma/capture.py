@@ -8,10 +8,11 @@ import inspect
 import os
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from .capture_backend import validate_backend
@@ -28,7 +29,7 @@ from .capture_store import (
     save_review,
 )
 from .client import KumaClient
-from .errors import ConfigurationError, ProviderError, ValidationError
+from .errors import ConfigurationError, KumaTimeoutError, ProviderError, ValidationError
 from .evidence.trace import TraceEvidenceLimits
 from .mask import MaskSpansHook, validate_hook
 from .observation import _P, _R, observe
@@ -722,10 +723,11 @@ def capture(
         ValidationError: Invalid task/rules. ConfigurationError: Unsupported or
             unavailable explicit integration, unsafe storage or normal-exit save failure.
     Side Effects:
-        Explicit optional process instrumentation and local redacted persistence on
-        exit, then at most one bounded redacted trajectory import when acknowledged matching
-        consent permits. No Case, Judge or model credit consumption. User exporters retain
-        their independent behavior. Agent exceptions/cancellation propagate; inspect
+        Explicit optional process instrumentation and local plaintext persistence on
+        exit after mask/block exclusions, then at most one bounded trajectory import
+        when acknowledged matching consent permits. No Case, Judge or model credit
+        consumption. User exporters retain their independent behavior.
+        Agent exceptions/cancellation propagate; inspect
         persistence_status/error and independent upload_status/error for recovery.
     """
     return CaptureSession(
@@ -794,6 +796,8 @@ def _review_inputs(
     *,
     accept_media_omission: bool = False,
     redact_sensitive: bool = True,
+    engine: str = "legacy",
+    limits: dict | None = None,
 ) -> tuple[dict, str]:
     """Validate source/profile/key before uploads and derive a stable logical review identity.
 
@@ -831,8 +835,41 @@ def _review_inputs(
         seed["redact_sensitive"] = False
     if accept_media_omission:
         seed["accept_media_omission"] = True
+    if engine == "l1":
+        seed.update(review_engine="kuma.l1.v1", limits=limits)
     logical = key or "capture-" + hashlib.sha256(encoded(seed)).hexdigest()
     return submission, logical
+
+
+def _judge_options(
+    engine: str, limits: Mapping | None, wait_timeout: float | None
+) -> tuple[dict | None, float | None]:
+    """Validate the selected engine before I/O; normalize L1 identity without changing legacy keys.
+
+    Reuse the existing workspace validator with a syntactically valid local-only
+    trace coordinate because an uploaded ID does not exist yet. No coordinate
+    is sent here. Explicit default L1 limits and omitted limits share one body/key.
+    Legacy rejects new limits/wait options rather than silently ignoring them.
+    """
+    if engine == "legacy":
+        if limits is not None or wait_timeout is not None:
+            raise ValidationError("limits and wait_timeout require engine='l1'")
+        return None, None
+    if engine != "l1":
+        raise ValidationError("engine must be legacy or l1")
+    from .trajectory_async import wait_options
+    from .trajectory_client import _review_input
+    from .trajectory_l1_coverage import DEFAULT_LIMITS
+
+    if limits is not None and not isinstance(limits, Mapping):
+        raise ValidationError("Invalid trajectory review budgets")
+    normalized = {**DEFAULT_LIMITS, **({} if limits is None else dict(limits))}
+    _review_input(
+        {"trace_id": "0" * 64 + ".traces." + "0" * 64, "limits": normalized},
+        asynchronous=True,
+    )
+    timeout, _ = wait_options(660 if wait_timeout is None else wait_timeout, None)
+    return normalized, timeout
 
 
 @privacy_operation(
@@ -848,8 +885,11 @@ def judge_capture(
     idempotency_key: str | None = None,
     accept_media_omission: bool = True,
     redact_sensitive: bool = True,
+    engine: str = "legacy",
+    limits: Mapping[str, Any] | None = None,
+    wait_timeout: float | None = None,
 ) -> dict:
-    """Explicitly review a saved execution using one Kuma credential and the bound task.
+    """Explicitly review a saved execution through legacy v4 or opt-in native L1 v5.
 
     Args:
         identifier: Durable cap_ ID in the selected local store.
@@ -868,17 +908,33 @@ def judge_capture(
         redact_sensitive: Strict bool, default True. False explicitly retains original
             bounded content for this operation only; emits RawContentWarning first.
             Existing redaction cannot be undone.
+        engine: legacy (default) preserves the published synchronous v4 path and
+            automatic keys. l1 explicitly uses existing asynchronous server review
+            and waits synchronously for a genuine v5 completed/stopped result.
+        limits: Optional Mapping of existing L1 budgets, only with engine=l1:
+            decisions1..128(default64), seconds1..600(600), source_bytes1024..4194304
+            (4194304), outbound_bytes1024..8388608(8388608), concurrency1..4(4).
+            Omitted fields normalize to defaults and bind the automatic logical key.
+            Non-None with legacy is rejected before upload.
+        wait_timeout: Optional positive finite local wait seconds, L1 only. None
+            uses the existing660-second wait including queue time, not a completion
+            guarantee. Non-None with legacy is rejected. HTTP timeout remains on client.
     Returns:
         Validated completed/stopped public review, also durably retained locally.
     Raises:
         KumaError: Invalid/unavailable local capture, empty evidence, auth/scopes,
             credits, unknown timeout outcome, remote failure or local save failure.
     Side Effects:
-        One explicit upload then one Judge request, no retry or Agent rerun. Existing
-        configured fixed Judge fee applies only to completed validated review. A
+        One explicit upload then one selected Judge start, no automatic retry,
+        fallback, new key or Agent rerun. L1 uses status reads after acceptance;
+        timeout details retain operation_id for existing wait/status recovery.
+        Explicit re-entry with identical inputs/modes/key reuses durable server
+        identity; no new sidecar is created. Stopping the wait does not cancel work.
+        The configured fixed Judge fee applies only to completed validated review. A
         local result-save failure does not undo a completed server review: recover
         with identical inputs/key. No original trace is rewritten or deleted.
     """
+    normalized_limits, timeout = _judge_options(engine, limits, wait_timeout)
     document, directory = load_capture(
         identifier,
         repo_path=repo_path,
@@ -891,17 +947,44 @@ def judge_capture(
         idempotency_key,
         accept_media_omission=accept_media_omission,
         redact_sensitive=redact_sensitive,
+        engine=engine,
+        limits=normalized_limits,
     )
     preflight_capture_write(directory)
     workspace = (KumaClient() if client is None else client).trajectory()
     uploaded = workspace.upload(submission, redact_sensitive=redact_sensitive)
-    review = workspace.evaluate(
-        uploaded["id"],
-        idempotency_key=key,
-        accept_media_omission=accept_media_omission,
-        redact_sensitive=redact_sensitive,
-    )
-    if review["requirements_sha256"] != submission["requirements_sha256"]:
+    if engine == "legacy":
+        review = workspace.evaluate(
+            uploaded["id"],
+            idempotency_key=key,
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+        )
+    else:
+        accepted = workspace.start_review(
+            uploaded["id"],
+            idempotency_key=key,
+            limits=normalized_limits,
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+        )
+        try:
+            review = workspace.wait_review(
+                accepted["operation_id"],
+                expected_trace_id=uploaded["id"],
+                wait_timeout=timeout,
+                poll_interval=accepted["poll_after_ms"] / 1000,
+                accept_media_omission=accept_media_omission,
+                redact_sensitive=redact_sensitive,
+            )
+        except KumaTimeoutError as error:
+            # Also retain the known handle when a single HTTP status read timed out.
+            error.details = MappingProxyType({"operation_id": accepted["operation_id"]})
+            raise
+    if (
+        review["trace_id"] != uploaded["id"]
+        or review["requirements_sha256"] != submission["requirements_sha256"]
+    ):
         raise ProviderError("Review does not match the submitted task and rules")
     save_review(directory, review, redact_sensitive=redact_sensitive)
     return review

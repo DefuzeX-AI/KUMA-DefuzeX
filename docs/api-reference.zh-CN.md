@@ -1,5 +1,97 @@
 # KUMA Python API reference
 
+## Recommended trajectory review
+
+**KUMA 0.9.0 interface; not available in 0.8.x.** New callers use
+`KumaClient.review(source, ...)` / `kuma review SOURCE --output PATH`.
+They always use native L1 v5; do not select an engine or manually orchestrate start/poll.
+
+```python
+from kuma import KumaClient
+
+client = KumaClient(timeout=30)  # Existing Kuma credential; per-HTTP seconds.
+review = client.review(recorded.capture_id, redact_sensitive=False)
+# Already uploaded: same trace and choices share the same new automatic key.
+review = client.review(trace_id, redact_sensitive=False)
+# Known accepted native L1 UUID: status-only recovery; never starts work.
+review = client.review(operation_id, expected_trace_id=trace_id, redact_sensitive=False)
+```
+
+The first two calls are explicit paid-review requests, not automatic capture actions.
+The UUID call is read-only recovery. `completed` is not an Agent Pass; `stopped`
+is an honest report-null/scope result. No retry, legacy fallback, remote cancel or
+replacement paid key is created. Old entry-point recovery keeps its original key/UUID.
+
+### Current authorization and retention boundaries
+
+Capture and export remain local and credential-free, retaining plaintext after
+user mask/block exclusions. Review is separate: capture upload needs `sdk:observe`;
+native start/status needs `judge:run`. A browser upload grant is not Judge permission.
+Remote `redact_sensitive=True` and `accept_media_omission=True` remain strict defaults.
+Explicit False permits originals for that operation only, warns first, and can
+store content privately/send it to the Judge model. It does not expand browser consent.
+Media omission marks text/structure scope, never visual understanding; original
+source/media stays unchanged. Size/finite JSON, owner, identity/hash and safe-error
+limits continue to apply. These current restrictions are not historical exceptions.
+
+Keep original raw/media modes, normalized budgets and logical key for recovery.
+Known-UUID timeouts retain `details["operation_id"]`; total local wait includes queue
+time and does not change the client's per-HTTP timeout. Unknown acceptance never
+fabricates a UUID. Same-input/key explicit re-entry uses existing durable recovery;
+changing keys can charge another review. No new sidecar/state platform is created.
+
+### KumaClient.review
+
+<!-- api-parameters:KumaClient.review:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `source` | str | Required | Exactly local cap_ ID, owned traces document ID or known native L1 public operation UUID, not a classic Case/Judge UUID. No path/URL/ATIF/Mapping guessing. |
+| `requirements` | dict \| None | `None` | Capture-only richer rules retaining the saved task. Other source kinds reject non-None. |
+| `idempotency_key` | str \| None | `None` | New requests only: optional unchanged8..200 ASCII logical key. None hashes final trace/native engine/default-filled budgets/raw/media. Manual key stays verbatim; UUID recovery rejects it. |
+| `limits` | Mapping[str, Any] \| None | `None` | New requests only: strict integer fields: decisions1..128(default64), seconds1..600(600), source_bytes1024..4194304(4194304), outbound_bytes1024..8388608(8388608), concurrency1..4(4). UUID recovery rejects even an empty Mapping. |
+| `wait_timeout` | float | `660` | Positive finite total local wait seconds including queue time, not a completion promise or per-HTTP/server execution timeout. |
+| `accept_media_omission` | bool | `True` | Strict operation-scoped text/structure permission, not visual understanding. Preserve the original value on recovery. |
+| `redact_sensitive` | bool | `True` | Strict remote protection. Explicit False warns before original-content egress; no implicit upload/Judge/browser consent or restoration. |
+| `repo_path` | str | `'.'` | Capture-only original workspace. Trace/UUID input rejects a nondefault value before HTTP. |
+| `storage_path` | str \| None | `None` | Capture-only original external parent; other source kinds reject non-None without probing it. |
+| `expected_trace_id` | str \| None | `None` | Optional original traces coordinate for UUID recovery only. None relies on server binding; new requests bind their actual trace automatically. |
+
+<!-- api-parameters:KumaClient.review:end -->
+
+**Returns:** The same validated flattened completed/stopped native v5 dictionary. Capture
+results are also saved locally after trace/rules verification; other results remain
+server-owned unless explicitly exported.
+
+**Raises:** ValidationError for closed-source/option violations before HTTP; KumaError
+for local save, scope, storage, credit or service failures; KumaTimeoutError preserves
+a known operation UUID; ProviderError rejects source/rules/version/digest contradictions.
+Cancellation propagates unchanged, without remote cancellation.
+
+**Preconditions:** Caller owns source, has the existing scopes and authorizes original
+content when needed. Upload ATIF explicitly with existing upload_atif first, then pass
+its trace ID; arbitrary documents are not guessed.
+
+**Postconditions:** UUID source never starts a review. Default client HTTP timeout is
+preserved. The new automatic key is shared by a capture and its same uploaded trace;
+old helper keys and defaults are never rewritten.
+
+**Side Effects:** Capture local load/prepare/preflight/upload/save only when selected;
+at most one new start and bounded status reads. No Agent/tool execution, automatic
+retry/fallback/new paid key, browser permission escalation, sidecar or new transport.
+
+**Security/Privacy:** Existing raw/media, owner and content-size contracts remain binding.
+Original content can be retained privately and sent to the model only by explicit choice;
+errors/logs and CLI summaries contain no domain body or provider-private text.
+
+## Current supporting API and optional workflows
+
+Capture/observe/export, login/consent, client configuration, ATIF preparation and
+upload, optional CaseGen/Run and model-client wrappers remain current supported
+capabilities. Their complete contracts follow. Version headings can identify
+introduction dates, not obsolescence. Only older analysis orchestration and dated
+migration narratives are collected in the final compatibility section.
+
 For explicit `KumaClient.upload_observation`, `list_observations`,
 `get_observation` and `delete_observation`, including arguments, return fields,
 scopes and privacy, see [Cloud observations](cloud-observations.md).
@@ -14,29 +106,26 @@ This page documents the stable user-facing Python entry points. Types, defaults,
 ranges, side effects, and failure behavior match the current implementation.
 KUMA uses keyword-only arguments for its main APIs so call sites remain readable.
 
-## Normal execution capture (0.5.0)
+### Normal execution capture (0.5.0)
 
 `capture(task, ...)` binds the original task before normal Agent execution and automatically
 persists local evidence after the caller's optional span mask and block exclusions.
-This source candidate's retention defaults and PR182 interface are not yet in
-official0.7.5; remote protected defaults remain separate. `list_captures`, `export_capture` and `judge_capture` use
+Content-preserving defaults, mask/block and versioned upload consent shipped in
+0.8.0; historical 0.7.5 used protected collection defaults. Remote protected defaults
+remain separate. See the [privacy matrix](capture-lifecycle.md#privacy-and-upload-authority-by-operation)
+and [review entry-point matrix](trajectory-platform.md#choose-a-review-entry-point).
+`list_captures`, `export_capture` and `judge_capture` use
 durable IDs, including installed `kuma captures` commands. No ATIF conversion or separate
 rules file is required for basic use. See [capture lifecycle](capture-lifecycle.md) for every
 parameter, integration/storage/exception contract, report recovery and CLI option.
 
-## Existing execution review (0.4.0)
 
-`KumaClient.trajectory(timeout=180)` reuses the existing Kuma credential for explicit trace
-upload and process review. See [Trajectory Judge](trajectory-platform.md) for every parameter,
-requirements field, permission, paid-call/idempotency behavior and report/coverage/audit field.
-No separate model or storage key is required. This does not rerun an Agent or generate Cases.
-
-## Local observation: `observe` and `ObservationSession`
+### Local observation: `observe` and `ObservationSession`
 
 Use `kuma.observe(tracer_provider=None, external_run_id=None,
 external_invocation_id=None, limits=None)` as a synchronous or asynchronous context
 around an already instrumented Agent. It creates no Case/Judge, reads no credentials
-and performs no upload. After exit, call `export()` for detached redacted JSON,
+and performs no upload. After exit, call `export()` for detached JSON reflecting mask/block exclusions and the stored content marker,
 `render_text()` for a timeline, or `save(path, root=...)` for explicit atomic local
 publication without overwriting existing files. Capture failures do not block the
 Agent; an Agent exception is propagated unchanged.
@@ -44,7 +133,7 @@ Agent; an Agent exception is propagated unchanged.
 See [Local observation](observation.md) for every parameter, the complete export
 schema, lifecycle/async behavior, limits, privacy, exceptions and a runnable example.
 
-## `check_for_updates`
+### `check_for_updates`
 
 ```python
 from kuma import check_for_updates
@@ -68,7 +157,7 @@ transport schedules the same checker on a daemon thread; import/help/local/custo
 paths do not check. CLI equivalent: `kuma updates check`, JSON stdout, exit zero.
 See [release policy](releases.md) for all status fields and lifecycle limits.
 
-## `configure`
+### `configure`
 
 ```python
 from kuma import configure
@@ -101,7 +190,7 @@ or mapped filesystem failures. Public errors do not expose raw OS paths/causes.
 makes no network request. The file contains the real key; never print, upload,
 or commit it.
 
-## `create_run`
+### `create_run`
 
 ```python
 from kuma import create_run
@@ -171,7 +260,7 @@ metadata, may create `.kuma/`, and may call only the public Backend for official
 Providers. It never contacts MCP, a model, or a database directly. Custom
 Providers run in the caller's process with that process's permissions.
 
-### Official generator selection
+#### Official generator selection
 
 `create_run(..., high_difficulty=False)` accepts only a boolean. The default or
 explicit `False` retains the default service generator and is omitted from the
@@ -186,7 +275,7 @@ then `.generate_case(context)`. Retry with the same flag to recover the original
 operation; changing it creates a different request identity. The SDK accepts no
 model credentials or provider configuration through this option.
 
-## Agent Profile parsing
+### Agent Profile parsing
 
 ```python
 from kuma.repository import AgentProfileSpec, parse_agent_profile
@@ -211,9 +300,9 @@ not upload the raw Profile. Missing files use `agent_profile_required`; malforme
 content uses `agent_profile_invalid`. The returned `strategy_group` is an exact
 coordinate declaration—not an inference from Profile prose.
 
-## `Run`
+### `Run`
 
-### `save_case`
+#### `save_case`
 
 <!-- api-parameters:save_case:start -->
 
@@ -239,7 +328,7 @@ server original. [Save/load example and wire boundaries](case-files.md).
 `run.case_origin` is read-only `"official" | "custom"`; it describes the Case,
 not which Judge is configured. An official Judge does not make a custom Case official.
 
-### `get_input`
+#### `get_input`
 
 <!-- api-parameters:get_input:start -->
 
@@ -263,7 +352,7 @@ state or history.
 startup may raise `EvidenceCaptureError`. The method may begin bounded capture,
 but it never calls Judge or appends history.
 
-### `submit`
+#### `submit`
 
 <!-- api-parameters:submit:start -->
 
@@ -304,7 +393,7 @@ a local Submission, and synchronously call Judge. Submitted output, errors,
 logs, diffs, and Evidence may cross the public Judge boundary; never include
 credentials, raw tracebacks, prompts, or unapproved file contents.
 
-### `judge`
+#### `judge`
 
 Upload file counts come from the Backend's `max_files` configuration: the
 supported maximum Case step count × 2 (currently 10 × 2 = 20), not this Run's
@@ -341,7 +430,7 @@ idempotency identity, and pending operation for retry.
 stable `KumaError` types. The call synchronously invokes the configured Judge;
 retry does not create a second operation merely because polling failed.
 
-### `cancel`
+#### `cancel`
 
 `cancel()` has no arguments.
 
@@ -357,7 +446,7 @@ already `cancelled` or `report_ready` Runs are idempotent.
 **Raises and side effects:** invalid states raise `InputProtocolError`. The call
 removes validated temporary runtime files but does not submit or invoke Judge.
 
-### Read-only properties
+#### Read-only properties
 
 | Property | Type | What it tells you |
 | --- | --- | --- |
@@ -372,7 +461,7 @@ removes validated temporary runtime files but does not submit or invoke Judge.
 | `tool_capabilities_path` | `Path \| None` | Holds the absolute local path of the capability document linked by the Agent Profile. The path is retained for caller inspection and is never uploaded. |
 | `tool_capabilities_provenance` | `str \| None` | Reports `user_declared`, `scanner_generated`, or `None` for the linked local capability document. It describes origin, not verified Agent behavior. |
 
-## `KumaClient`
+### `KumaClient`
 
 Use `KumaClient` for authenticated configuration reads without opening a Run.
 
@@ -401,7 +490,7 @@ Credential discovery may read the environment or user credential file; the key
 is never included in `repr(client)`, and no method contacts MCP, a model, or a
 database directly.
 
-### `strategy_group_catalog`
+#### `strategy_group_catalog`
 
 `strategy_group_catalog()` takes no arguments.
 
@@ -413,7 +502,7 @@ database directly.
 
 **Raises and side effects:** performs one authenticated public catalog read. Authentication, permission, or quota failures preserve their `KumaError` subclasses; malformed or legacy data raises `ValidationError`. It does not create a Case or run local suggestion.
 
-## Strategy Group API
+### Strategy Group API
 
 Use the [Strategy Groups guide](strategy-groups.md) for the CLI and Agent Profile workflow.
 
@@ -429,7 +518,7 @@ Use the [Strategy Groups guide](strategy-groups.md) for the CLI and Agent Profil
 
 The schema constants `STRATEGY_GROUP_SELECTION_SCHEMA_VERSION` and `STRATEGY_GROUP_CATALOG_SCHEMA_VERSION` expose the two accepted versions. These value objects and validators perform no network, filesystem, Agent, or model operation.
 
-## Agent capability API
+### Agent capability API
 
 Use the [Agent tool capabilities guide](agent-tool-capabilities.md) for the closed JSON schema, CLI workflow, Agent Profile path rules, and privacy boundary.
 
@@ -450,9 +539,9 @@ sends no declaration; invalid/sensitive content fails before network I/O with
 `tool_capabilities_invalid` / `sensitive_data_blocked`, with no sensitive override.
 See [Agent tool capabilities](agent-tool-capabilities.md) for bounds and compatibility.
 
-## OpenTelemetry
+### OpenTelemetry
 
-### External OTLP Trace receiver
+#### External OTLP Trace receiver
 
 `from kuma.otlp import OtlpTraceReceiver` requires the `otlp` optional extra.
 
@@ -536,7 +625,7 @@ large enough for the required envelope.
 Trace data with an explicit reason instead of exceeding the configured bounds.
 Increasing a limit never broadens the privacy allowlist.
 
-## Public result contracts
+### Public result contracts
 
 The main immutable contracts are exported from `kuma`:
 
@@ -553,7 +642,7 @@ objects. Runtime Evidence v1 is hash-only; explicitly negotiated v2 may carry a
 bounded, scanned completed Agent output. Both formats are defined in the
 [Runtime Evidence contract](runtime-evidence.md).
 
-## Capture and trajectory callable contracts
+### Capture and trajectory callable contracts
 
 These tables cover the stable local capture and trajectory APIs, including context
 lifecycle methods (normally invoked by `with` / `async with`, not manually).
@@ -562,7 +651,7 @@ See [capture lifecycle](capture-lifecycle.md) and [trajectory workspace](traject
 for complete workflows and serialized field bounds. Local preparation does not
 verify that user declarations are true. Hosted operations remain explicit.
 
-### capture_to_atif
+#### capture_to_atif
 
 Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, execution or upload.
 
@@ -583,11 +672,11 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 
 **Side Effects:** RawContentWarning only for False; no I/O, upload, execution, media fetching or framework import. Use [the local assembly guide](capture-lifecycle.md#local-atif-assembly) for provenance, ordering and privacy limitations.
 
-### capture
+#### capture
 
 Record normal Agent execution, save locally first, then follow acknowledged browser upload consent. Never automatically Judge.
 
-### User-selected capture policy and decorators
+#### User-selected capture policy and decorators
 
 See [capture lifecycle](capture-lifecycle.md) for exact local/raw/upload boundaries.
 
@@ -637,9 +726,9 @@ with/async-with form to inspect each session; there is no shared last-session.
 
 **Raises:** ValidationError: Invalid task/rules. ConfigurationError: Unsupported or unavailable explicit integration, unsafe storage or normal-exit save failure.
 
-**Side Effects:** Explicit optional instrumentation and local persistence, followed by at most one consented redacted import. No automatic Case/Judge/model call. User exporters remain independent. Inspect persistence_status/error and upload_status/error separately; Agent errors are not masked.
+**Side Effects:** Explicit optional instrumentation and local plaintext persistence after mask/block exclusions, followed by at most one import under matching acknowledged consent. No automatic Case/Judge/model call. User exporters remain independent. Inspect persistence_status/error and upload_status/error separately; Agent errors are not masked.
 
-### export_capture
+#### export_capture
 
 Load one durable ID and atomically export its task-bound document without overwrite.
 
@@ -661,32 +750,8 @@ Load one durable ID and atomically export its task-bound document without overwr
 
 **Side Effects:** Bounded local read and atomic no-overwrite write; pinned handles are released. Partial/failed capture status is preserved. No credentials, network or billing.
 
-### judge_capture
 
-Explicitly review a saved execution using one Kuma credential and the bound task.
-
-<!-- api-parameters:judge_capture:start -->
-
-| Argument | Type | Required/default | What it does and when to use it |
-| --- | --- | --- | --- |
-| `identifier` | str | Required | Durable cap_ ID in the selected local store. |
-| `repo_path` | str \| os.PathLike | `'.'` | Original workspace, default current directory. |
-| `storage_path` | str \| os.PathLike \| None | `None` | Original external storage parent, or None for the default. |
-| `client` | KumaClient \| None | `None` | KumaClient or None to resolve KUMA_API_KEY/normal credentials. No provider/storage credential is needed; Agent runtime keys remain separate. |
-| `requirements` | dict \| None | `None` | Optional richer v1 rules retaining the exact original task. |
-| `idempotency_key` | str \| None | `None` | Optional8..200 ASCII protocol key. None hashes immutable capture/submission content. Same input/key recovers the same review; selecting a fresh key deliberately requests a separate paid review. |
-| `accept_media_omission` | bool | `True` | Permit text-and-structure review without changing the original trace. False preserves legacy media rejection and automatic keys. True binds mode into automatic keys; explicit recovery keys must retain their original mode. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
-
-<!-- api-parameters:judge_capture:end -->
-
-**Returns:** Validated completed/stopped public review, also durably retained locally.
-
-**Raises:** KumaError: Invalid/unavailable local capture, empty evidence, auth/scopes, credits, unknown timeout outcome, remote failure or local save failure.
-
-**Side Effects:** One explicit upload then one Judge request, no retry or Agent rerun. Existing configured fixed Judge fee applies only to completed validated review. A local result-save failure does not undo a completed server review: recover with identical inputs/key. No original trace is rewritten or deleted.
-
-### list_captures
+#### list_captures
 
 Read at most limit summaries, newest local file first; never emit task/body content.
 
@@ -707,7 +772,7 @@ Read at most limit summaries, newest local file first; never emit task/body cont
 
 **Side Effects:** Bounded no-follow local file reads with handles closed on completion/failure. Does not create a store, read credentials, contact a service or output task bodies.
 
-### CaptureSession
+#### CaptureSession
 
 Construct a one-shot local capture; prefer the capture() factory.
 
@@ -734,9 +799,9 @@ Construct a one-shot local capture; prefer the capture() factory.
 
 **Raises:** ValidationError: Invalid task or declared rules, without running the Agent. ConfigurationError: Unsupported framework or invalid limits.
 
-**Side Effects:** Construction allocates local state only. Entry acquires storage/instrumentation; exit saves locally before any consented redacted import. No automatic Judge request.
+**Side Effects:** Construction allocates local state only. Entry acquires storage/instrumentation; exit saves locally before any import under matching acknowledged consent. No automatic Judge request.
 
-### CaptureSession.capture_id
+#### CaptureSession.capture_id
 
 Return the stable opaque local capture identifier.
 
@@ -754,7 +819,7 @@ No caller parameters.
 
 **Side Effects:** None; does not read storage or prove the capture has been saved.
 
-### CaptureSession.__enter__
+#### CaptureSession.__enter__
 
 Enter this one-shot observation after local storage preflight.
 
@@ -774,7 +839,7 @@ No caller parameters.
 
 **Side Effects:** Creates capture directories as needed, probes writes and attaches explicit instrumentation before observation. No Agent execution or KUMA network request. The caller must exit the context; application-owned providers are not shut down.
 
-### CaptureSession.__aenter__
+#### CaptureSession.__aenter__
 
 Enter the same capture lifecycle from async with.
 
@@ -794,9 +859,9 @@ No caller parameters.
 
 **Side Effects:** Performs synchronous local setup on the calling thread; adds no background task. Application-owned providers remain owned by the caller.
 
-### CaptureSession.__exit__
+#### CaptureSession.__exit__
 
-Finalize observation and persist redacted facts without hiding an Agent failure.
+Finalize observation and persist retained facts without hiding an Agent failure.
 
 <!-- api-parameters:CaptureSession.__exit__:start -->
 
@@ -814,7 +879,7 @@ Finalize observation and persist redacted facts without hiding an Agent failure.
 
 **Side Effects:** Closes the observation and attempts one local save; marks persistence saved or failed. If an Agent exception/cancellation already exists, preserves it instead of raising the save error. Repeated exit is a no-op; no upload occurs.
 
-### CaptureSession.__aexit__
+#### CaptureSession.__aexit__
 
 Finalize on async exit while retaining the original cancellation identity.
 
@@ -834,7 +899,7 @@ Finalize on async exit while retaining the original cancellation identity.
 
 **Side Effects:** Finalizes on the owning context; bounded consented HTTP is offloaded. Existing cancellation saves locally and defers network. Cancellation after POST has an unknown server outcome. No automatic Judge or retry.
 
-### Judge model-budget notice
+#### Judge model-budget notice
 
 `TestReport.evidence_gaps` preserves the service's closed
 `model_input_budget_omission` gap. Its empty `required_evidence` list means no
@@ -844,7 +909,7 @@ optional model bodies, not an Agent failure; source Evidence and Case remain int
 No budget gap means no notice. Remote text cannot spoof this local field.
 See [fitting semantics and limitations](sdk-guide.md#server-side-judge-budget-omission).
 
-### Explicit worker binding
+#### Explicit worker binding
 
 Both session types expose the same synchronous callback contract.
 
@@ -879,7 +944,7 @@ late spans cannot enter a later session; late invocations do not execute.
 exporter changes. Existing redaction applies.
 See [worker/server examples](capture-lifecycle.md#worker-threads-and-existing-servers).
 
-### CaptureSession.export
+#### CaptureSession.export
 
 Return detached finalized capture data, including task, gaps and actual execution status.
 
@@ -899,7 +964,7 @@ No caller parameters.
 
 **Side Effects:** None; reads only finalized in-memory state, with no I/O or upload.
 
-### KumaClient.trajectory
+#### KumaClient.trajectory
 
 Return the optional trajectory client using this client's existing KUMA credential.
 
@@ -917,7 +982,7 @@ Return the optional trajectory client using this client's existing KUMA credenti
 
 **Side Effects:** None; no extra key, model/tracing dependency, upload or credit consumption.
 
-### TrajectoryClient
+#### TrajectoryClient
 
 Reuse existing KUMA configuration without reading a new key or changing parent timeouts.
 
@@ -936,7 +1001,7 @@ Reuse existing KUMA configuration without reading a new key or changing parent t
 
 **Side Effects:** None; a shallow private transport copy disables automatic retries for this capability. No model client, tracing platform, credentials file, database or collector is added.
 
-### TrajectoryClient.request
+#### TrajectoryClient.request
 
 Execute one allowlisted workspace command using normal KUMA authentication.
 
@@ -958,7 +1023,7 @@ Execute one allowlisted workspace command using normal KUMA authentication.
 
 **Side Effects:** One authenticated public Backend POST, no retries. reviews.run may consume the existing Judge fee only after completion; imports, storage, labels and reads never invoke Judge. A timeout is an unknown server outcome; retry explicitly with the same key, not a new key.
 
-### TrajectoryClient.save_requirements
+#### TrajectoryClient.save_requirements
 
 Explicitly save one caller requirements revision.
 
@@ -977,7 +1042,7 @@ Explicitly save one caller requirements revision.
 
 **Side Effects:** One authenticated write, without model calls or Judge charges. Content is immutable.
 
-### TrajectoryClient.export
+#### TrajectoryClient.export
 
 Retrieve an exact canonical JSON artifact without changing large integers or source types.
 
@@ -998,7 +1063,7 @@ Retrieve an exact canonical JSON artifact without changing large integers or sou
 
 **Side Effects:** One read-only POST; no local file, model, credit or automatic retry.
 
-### TrajectoryClient.upload
+#### TrajectoryClient.upload
 
 Explicitly import a prepared submission with declared version/case/tags; never evaluates it.
 
@@ -1014,6 +1079,8 @@ Explicitly import a prepared submission with declared version/case/tags; never e
 
 | `idempotency_key` | str \| None | `None` | Stable8..200 ASCII request key for identical import recovery; omitted behavior remains unchanged. No Judge. |
 
+| `run_name` | str \| None | `None` | Optional caller grouping label up to200 characters; None preserves omission. Never inferred from capture name or Agent identity. |
+
 <!-- api-parameters:TrajectoryClient.upload:end -->
 
 **Returns:** Owned trace document receipt; unchanged content reuses its content identity.
@@ -1022,7 +1089,7 @@ Explicitly import a prepared submission with declared version/case/tags; never e
 
 **Side Effects:** One explicit Backend write; no model, credits or file changes.
 
-### TrajectoryClient.upload_atif
+#### TrajectoryClient.upload_atif
 
 Upload existing ATIF without collecting or executing an Agent.
 
@@ -1037,6 +1104,8 @@ Upload existing ATIF without collecting or executing an Agent.
 | `tags` | list[str] \| None | `None` | Optional list of at most 32 metadata labels, each 1..120 characters. |
 | `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
+| `run_name` | str \| None | `None` | Optional explicit grouping label up to200 characters; source ATIF and transient capture name remain unchanged. |
+
 <!-- api-parameters:TrajectoryClient.upload_atif:end -->
 
 **Returns:** Owned trace receipt from upload(); no model review is automatically requested.
@@ -1045,70 +1114,12 @@ Upload existing ATIF without collecting or executing an Agent.
 
 **Side Effects:** One explicit Backend write using the existing Kuma key. No file/URL resolution, model calls or Judge credit consumption; the caller's source object is unchanged.
 
-### TrajectoryClient.evaluate
 
-Run the private process Judge on one owned stored trace, without running the Agent.
 
-<!-- api-parameters:TrajectoryClient.evaluate:start -->
 
-| Argument | Type | Required/default | What it does and when to use it |
-| --- | --- | --- | --- |
-| `trace_id` | str | Required | Owned document ID returned by upload/list, not a model provider trace URL. |
-| `idempotency_key` | str | Required | Required unchanged logical review identity; see request() for constraints. |
-| `limits` | Mapping[str, Any] \| None | `None` | Optional integer budgets: decisions 1..12 (default 6), tool_calls 1..24 (12), evidence_characters 1000..120000 (40000), seconds 1..900 (120), source_characters 1000..4194304 (4194304), chunk_characters 1000..350000 (240000). None leaves defaults to the service; deployment lease/timeout constraints may reduce accepted seconds. See docs/trajectory-platform.md. |
-| `accept_media_omission` | bool | `True` | Permit bounded text-and-structure review, preserving original media and marking it unreviewed. False retains legacy rejection; reuse the original mode when recovering a key. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
 
-<!-- api-parameters:TrajectoryClient.evaluate:end -->
 
-**Returns:** Completed report with blank human labels, or an explicit stopped artifact with reason.
-
-**Raises:** ValidationError: Invalid trace ID, key, budget or sensitive input before HTTP. ProviderError: Malformed or unsafe remote response. KumaError: Missing authentication, scope, credit, timeout or service failure; a timeout is an unknown outcome, not evidence that no review occurred.
-
-**Side Effects:** One explicit billable request; completed review uses the configured Judge fixed fee. No hidden retries, gold-label generation or automatic score penalties for retries/gaps.
-
-### TrajectoryClient.run_experiment
-
-Review each frozen dataset trace sequentially and preserve failed/missing cases.
-
-<!-- api-parameters:TrajectoryClient.run_experiment:start -->
-
-| Argument | Type | Required/default | What it does and when to use it |
-| --- | --- | --- | --- |
-| `name` | str | Required | Nonblank experiment label up to 200 characters, frozen by the server. |
-| `dataset_id` | str | Required | Owned dataset document with 1..100 ordered trace IDs. |
-| `idempotency_key` | str | Required | Required run identity; deterministic child keys recover completed trace reviews on explicit rerun. Changing name, dataset or limits changes children. |
-| `limits` | Mapping[str, Any] \| None | `None` | Optional per-trace budgets, forwarded unchanged to evaluate. |
-| `accept_media_omission` | bool | `True` | Permit scoped reviews. False retains legacy child-key derivation. True adds the mode to generated child keys; switching mode creates new logical child reviews and may incur another fee. |
-| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
-
-Optional recovery parameters:
-
-| Argument | Type | Required/default | What it does and when to use it |
-| --- | --- | --- | --- |
-| `progress_path` | str \| os.PathLike \| None | `None` | Existing-parent local JSON destination for atomic, metadata-only recovery. None preserves legacy behavior and writes no checkpoint. Reuse the same path and original operation parameters to resume. |
-| `on_progress` | Callable[[dict], None] \| None | `None` | Synchronous detached snapshot callback after each durable write and outside locks; requires progress_path. Failure stops further work but retains the written revision. |
-| `retry_failed` | Mapping[str, str] \| None | `None` | Selected failed/stopped trace IDs mapped to explicit 8..128-character ASCII attempt tokens; requires progress_path. Allowed token characters are letters, digits, period, underscore, colon and hyphen, starting with a letter or digit. Same token resumes the same attempt; a new token cannot resubmit a completed success or an uncertain prepared request. |
-
-<!-- api-parameters:TrajectoryClient.run_experiment:end -->
-
-See [durable experiment recovery](trajectory-platform.md#durable-experiment-recovery)
-for binding, cancellation, callback and local-storage limitations. Progress errors
-use closed safe categories and never include checkpoint contents or OS paths.
-
-**Returns:** Always a dict with exactly experiment, reviews and errors on normal return. experiment is a saved experiment receipt (dict), or None only when no review artifact was returned. reviews is an ordered list of validated completed/stopped review dicts. errors is an ordered list of {trace_id: str, code: str} for individual evaluate() KumaError failures; it contains no exception messages. If all evaluations raise KumaError, reviews is empty and experiment is None; the outer result is never None. A stopped artifact is retained in reviews, not errors, and does not establish successful Agent behavior or complete review.
-
-**Raises:** ValidationError: Invalid name/key before the dataset read, or unsafe child-key seed during iteration; these errors are not converted to per-trace errors. ProviderError: Invalid dataset response before evaluations begin. KumaError: Initial dataset read or final experiment save fails, with no returned wrapper. Only KumaError from individual evaluate() calls is accumulated. BaseException: Cancellation/KeyboardInterrupt propagates immediately; completed remote work is not rolled back. Unexpected non-KumaError also propagates.
-
-**Preconditions:** Use an owned frozen dataset and a credential authorized for its traces. Explicit recovery must preserve name, dataset, limits and the run key.
-
-**Postconditions:** Normal return preserves each returned artifact or per-trace error in input order. A raised read/save/cancellation error does not roll back remote work.
-
-**Security/Privacy:** Uses the existing authenticated trajectory boundary; errors contain safe categories, not exception text. Returned reviews remain caller-owned data.
-
-**Side Effects:** One dataset read, up to 100 explicit review requests and, only if reviews exist, one experiment write. No experiment is saved when every evaluation raises. Each newly completed review can charge its configured Judge fee; storage is separate. Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.
-
-### prepare_review
+#### prepare_review
 
 Detach and redact existing task/tool/event records for local Core review.
 
@@ -1133,7 +1144,7 @@ Detach and redact existing task/tool/event records for local Core review.
 
 **Security/Privacy:** Reuses KUMA's existing finite-JSON and Evidence redaction/scanning boundary, capped at 4 MiB and depth 32. There is no allow-sensitive override. Detection covers recognized patterns, not all possible private information. Review prepared contents before sharing them outside your environment.
 
-### encode_review
+#### encode_review
 
 Revalidate and serialize a prepared bundle as canonical UTF-8 JSON bytes.
 
@@ -1152,7 +1163,7 @@ Revalidate and serialize a prepared bundle as canonical UTF-8 JSON bytes.
 
 **Side Effects:** None; the caller owns file creation and any later submission authorization. This is a local preparation API, not a live hosted review endpoint.
 
-### classify_observation
+#### classify_observation
 
 Group recorded operations structurally, without turning errors into Agent fault.
 
@@ -1171,7 +1182,7 @@ Group recorded operations structurally, without turning errors into Agent fault.
 
 **Side Effects:** None; no collector, Agent, tool, network or filesystem operation.
 
-### prepare_observation
+#### prepare_observation
 
 Prepare actual observed spans with caller requirements and explicit capture gaps.
 
@@ -1192,7 +1203,7 @@ Prepare actual observed spans with caller requirements and explicit capture gaps
 
 **Side Effects:** None; importing/preparing does not upload, evaluate, save or charge.
 
-### prepare_submission
+#### prepare_submission
 
 Bind a native-event bundle to a specific requirements revision for explicit submission.
 
@@ -1214,7 +1225,7 @@ Bind a native-event bundle to a specific requirements revision for explicit subm
 
 **Side Effects:** None; owner/project identity and server credentials are never caller-controlled fields.
 
-### atif_events
+#### atif_events
 
 Partition known ATIF 1.0..1.8 input into sanitized source-addressed records.
 
@@ -1233,7 +1244,7 @@ Partition known ATIF 1.0..1.8 input into sanitized source-addressed records.
 
 **Side Effects:** None. No file/URL resolution, imports of Agent code, network or model calls.
 
-### prepare_atif
+#### prepare_atif
 
 Prepare ATIF as a normal public review bundle with exact source coordinates.
 
@@ -1256,7 +1267,7 @@ Prepare ATIF as a normal public review bundle with exact source coordinates.
 
 **Side Effects:** None; references and scripts are never opened, fetched or executed. Caller owns submission.
 
-### requirements_template
+#### requirements_template
 
 Return an editable requirements document with explicit unknowns, never invented answers.
 
@@ -1274,7 +1285,7 @@ No caller parameters.
 
 **Side Effects:** None; does not infer requirements, inspect an Agent or contact a service.
 
-### validate_requirements
+#### validate_requirements
 
 Validate and detach a reviewed requirements document without changing caller policies.
 
@@ -1293,7 +1304,7 @@ Validate and detach a reviewed requirements document without changing caller pol
 
 **Side Effects:** None; no model, network, files, credentials, tool/schema execution or scoring.
 
-### requirements_fingerprint
+#### requirements_fingerprint
 
 Return SHA-256 of canonical validated requirements; edits produce a different revision.
 
@@ -1312,7 +1323,7 @@ Return SHA-256 of canonical validated requirements; edits produce a different re
 
 **Side Effects:** None; does not register or persist a revision.
 
-## Run-managed Trace step budgets
+### Run-managed Trace step budgets
 
 `TraceEvidenceCapture.begin_step` is the lower-level in-process lifecycle method
 used by Run. Normal applications let Run supply the input index and Case length.
@@ -1337,7 +1348,7 @@ Only in-memory state changes: no file reads, Agent execution or network. Privacy
 filters and truthful loss reasons remain unchanged. Unused bytes remain available
 to later steps; tight budgets can still cause explicit loss.
 
-## Error fields
+### Error fields
 
 `support_code: str | None` is an optional opaque support category from exactly
 one validated `X-KUMA-Support-Code` response header (`SB000`–`SB003`). Official
@@ -1406,7 +1417,7 @@ Other HTTP details remain discarded; unknown async detail shapes remain rejected
 Remote free-form messages, private paths and raw model responses are never shown.
 Details do not change retryability, pending identity, billing or automatic retry
 policy. See the [unreleased error change notes](public-error-diagnostics.md).
-## Optional OpenAI clients
+### Optional OpenAI clients
 
 `from kuma.openai import OpenAI, AsyncOpenAI` adds only `client.capture(...)`.
 Constructors, provider URLs/keys/models, request options, responses, exceptions,
@@ -1414,7 +1425,7 @@ retries and streaming close methods are inherited from the installed OpenAI SDK.
 Install `kuma-defuzex[capture-openai]`; base `import kuma` needs no OpenAI dependency.
 No module-global `openai` facade or Azure/realtime/entire-upstream compatibility is promised.
 
-### OpenAI.capture / AsyncOpenAI.capture
+#### OpenAI.capture / AsyncOpenAI.capture
 
 <!-- api-parameters:OpenAI.capture:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1450,13 +1461,13 @@ existing capture instead of nesting a second scope for the same task.
 See [OpenAI capture](openai-capture.md) for streaming and async examples, privacy,
 tool-execution limits and explicit Agent identity when deriving ATIF.
 
-## Browser authorization and upload consent
+### Browser authorization and upload consent
 
 These operations are explicit. Imports do not read the vault or open a browser.
 See [browser login](browser-login.md) for credential precedence, expiry, read/write
 scopes, native-vault requirements, cancellation and nonsecret recovery records.
 
-### login
+#### login
 <!-- api-parameters:login:start -->
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1470,7 +1481,7 @@ Raises KumaError for denial/expiry, unsafe input, unavailable native vault or ne
 failure. Performs explicit authorization HTTP, optional browser opening and durable vault/profile
 writes. It does not upload captures or start Judge.
 
-### logout
+#### logout
 <!-- api-parameters:logout:start -->
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1481,7 +1492,7 @@ Returns local status and server_revoked; no secret. Raises KumaError on storage/
 failure after local consent has been disabled. Preserves manual credentials and all
 local/remote captures. Does not claim remote revocation when offline/local-only.
 
-### set_auto_upload
+#### set_auto_upload
 <!-- api-parameters:set_auto_upload:start -->
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1492,7 +1503,7 @@ Returns None. Raises ConfigurationError for missing consent/acknowledgment or in
 storage. Writes one local CAS revision, no HTTP; True cannot grant missing browser consent.
 Already dispatched requests cannot be recalled.
 
-### upload_capture
+#### upload_capture
 <!-- api-parameters:upload_capture:start -->
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1507,7 +1518,7 @@ identity/origin/hash and attempts at most one same-key import, never Judge or a 
 Changed bindings conflict. Raw captures cannot use this automatic-upload recovery API.
 
 
-### instrument
+#### instrument
 
 <!-- api-parameters:instrument:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1518,7 +1529,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:instrument:end -->
 
 
-### active_capture
+#### active_capture
 
 <!-- api-parameters:active_capture:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1526,7 +1537,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:active_capture:end -->
 
 
-### CaptureSession.name
+#### CaptureSession.name
 
 <!-- api-parameters:CaptureSession.name:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1534,7 +1545,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:CaptureSession.name:end -->
 
 
-### SpanSnapshot
+#### SpanSnapshot
 
 <!-- api-parameters:SpanSnapshot:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1550,7 +1561,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:SpanSnapshot:end -->
 
 
-### MaskSpansParams
+#### MaskSpansParams
 
 <!-- api-parameters:MaskSpansParams:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1559,7 +1570,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:MaskSpansParams:end -->
 
 
-### SpanPatch
+#### SpanPatch
 
 <!-- api-parameters:SpanPatch:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1569,7 +1580,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:SpanPatch:end -->
 
 
-### MaskSpansResult
+#### MaskSpansResult
 
 <!-- api-parameters:MaskSpansResult:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1578,7 +1589,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:MaskSpansResult:end -->
 
 
-### observe
+#### observe
 
 <!-- api-parameters:observe:start -->
 | Argument | Type | Required/default | Meaning |
@@ -1590,3 +1601,164 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 | `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
 | `mask_spans` | MaskSpansHook \| None | `None` | Optional synchronous callback receiving params=MaskSpansParams, returning sparse MaskSpansResult or None/no-op. Span-only; no task, resource or topology edits. Runs once before export/save, outside locks. Invalid results prevent publication; original Agent exceptions win. |
 <!-- api-parameters:observe:end -->
+
+## Compatibility and historical reference
+
+These older analysis entry points remain supported for existing callers, with
+original signatures, keys, flags and complete parameters. They are not deprecated
+and introduce no warning/removal date; new callers use KumaClient.review above.
+
+### Existing execution review (0.4.0)
+
+`KumaClient.trajectory(timeout=180)` reuses the existing Kuma credential for explicit trace
+upload and process review. See [Trajectory Judge](trajectory-platform.md) for every parameter,
+requirements field, permission, paid-call/idempotency behavior and report/coverage/audit field.
+No separate model or storage key is required. This does not rerun an Agent or generate Cases.
+
+### Existing analysis callable contracts
+
+#### judge_capture
+
+Explicitly review a saved execution through legacy v4 or opt-in native L1 v5.
+These additive compatibility options are available in0.9.0, not0.8.x.
+
+<!-- api-parameters:judge_capture:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `identifier` | str | Required | Durable cap_ ID in the selected local store. |
+| `repo_path` | str \| os.PathLike | `'.'` | Original workspace, default current directory. |
+| `storage_path` | str \| os.PathLike \| None | `None` | Original external storage parent, or None for the default. |
+| `client` | KumaClient \| None | `None` | KumaClient or None to resolve KUMA_API_KEY/normal credentials. No provider/storage credential is needed; Agent runtime keys remain separate. |
+| `requirements` | dict \| None | `None` | Optional richer v1 rules retaining the exact original task. |
+| `idempotency_key` | str \| None | `None` | Optional8..200 ASCII protocol key. None hashes immutable capture/submission content. Same input/key recovers the same review; selecting a fresh key deliberately requests a separate paid review. |
+| `accept_media_omission` | bool | `True` | Permit text-and-structure review without changing the original trace. False preserves legacy media rejection and automatic keys. True binds mode into automatic keys; explicit recovery keys must retain their original mode. |
+| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+| `engine` | str | `'legacy'` | legacy preserves published synchronous v4 and automatic keys; l1 explicitly starts/waits for genuine v5. No automatic paid fallback. |
+| `limits` | Mapping[str, Any] \| None | `None` | L1 only: decisions1..128(default64), seconds1..600(600), source_bytes1024..4194304(4194304), outbound_bytes1024..8388608(8388608), concurrency1..4(4). Omitted fields normalize to defaults and bind the automatic key. Legacy rejects non-None before upload. |
+| `wait_timeout` | float \| None | `None` | L1-only positive finite local wait seconds; None selects660 including queue time. Legacy rejects non-None. Does not change client per-HTTP timeout or cancel server work. |
+
+<!-- api-parameters:judge_capture:end -->
+
+**Returns:** Validated completed/stopped public review, also durably retained locally.
+
+**Raises:** KumaError: Invalid/unavailable local capture, empty evidence, auth/scopes, credits, unknown timeout outcome, remote failure or local save failure.
+
+**Side Effects:** One explicit upload then one selected Judge start, with L1 status reads after acceptance. No automatic retry, fallback, replacement key or Agent rerun. Known-UUID timeout details permit existing status/wait recovery; explicit same-input/key re-entry uses durable server identity without a new sidecar. Only completed validated reviews charge the configured Judge fee. Local save failure does not undo completed work; no original trace is rewritten or deleted.
+
+#### TrajectoryClient.evaluate
+
+Request legacy v4 Judge on one owned stored trace, without running the Agent.
+
+<!-- api-parameters:TrajectoryClient.evaluate:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `trace_id` | str | Required | Owned document ID returned by upload/list, not a model provider trace URL. |
+| `idempotency_key` | str | Required | Required unchanged logical review identity; see request() for constraints. |
+| `limits` | Mapping[str, Any] \| None | `None` | Optional integer budgets: decisions 1..12 (default 6), tool_calls 1..24 (12), evidence_characters 1000..120000 (40000), seconds 1..900 (120), source_characters 1000..4194304 (4194304), chunk_characters 1000..350000 (240000). None leaves defaults to the service; deployment lease/timeout constraints may reduce accepted seconds. See docs/trajectory-platform.md. |
+| `accept_media_omission` | bool | `True` | Permit bounded text-and-structure review, preserving original media and marking it unreviewed. False retains legacy rejection; reuse the original mode when recovering a key. |
+| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+
+<!-- api-parameters:TrajectoryClient.evaluate:end -->
+
+**Returns:** Completed report with blank human labels, or an explicit stopped artifact with reason.
+
+**Raises:** ValidationError: Invalid trace ID, key, budget or sensitive input before HTTP. ProviderError: Malformed or unsafe remote response. KumaError: Missing authentication, scope, credit, timeout or service failure; a timeout is an unknown outcome, not evidence that no review occurred.
+
+**Side Effects:** One explicit billable request; completed review uses the configured Judge fixed fee. No hidden retries, gold-label generation or automatic score penalties for retries/gaps.
+
+#### TrajectoryClient.start_review
+
+Enqueue explicit native L1 work; this does not run the Agent or replace legacy evaluate().
+
+<!-- api-parameters:TrajectoryClient.start_review:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `trace_id` | str | Required | Owned stored trace coordinate returned by upload/list, not a provider trace URL. |
+| `idempotency_key` | str | Required | Stable8..200 ASCII logical key. Recover unknown acceptance with the same key/body/modes, never an automatic new key. |
+| `limits` | Mapping[str, Any] \| None | `None` | Aggregate strict integer budgets: decisions1..128(default64), seconds1..600(600), source_bytes1024..4194304(4194304), outbound_bytes1024..8388608(8388608), concurrency1..4(4). |
+| `accept_media_omission` | bool | `True` | Explicit text/structure scope, not visual understanding; reuse the same mode for status and result reads. |
+| `redact_sensitive` | bool | `True` | Operation-scoped content permission. False warns before egress; it does not expand another operation or browser consent. |
+
+<!-- api-parameters:TrajectoryClient.start_review:end -->
+
+Returns public UUID/status/poll_after_ms metadata, including terminal replay metadata without a fake report. One review-route POST expects202; no automatic retry or legacy fallback. Requires Judge permission and a compatible server. Existing fixed fee applies only to newly completed reviews. ValidationError rejects local input; existing KumaError covers service/auth/credit/transport. ProviderError covers malformed metadata; an unexpected HTTP success status retains existing ServiceError classification. Unknown acceptance is not evidence of zero work/cost.
+
+#### TrajectoryClient.review_status
+
+Read the original owner operation; failed errors contain only existing safe public fields.
+
+<!-- api-parameters:TrajectoryClient.review_status:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `operation_id` | str | Required | Canonical public UUID from start_review; never a private handle, request ID or trace coordinate. |
+| `expected_trace_id` | str \| None | `None` | Optional original trace coordinate to bind a terminal result locally; None relies on server operation binding. |
+| `accept_media_omission` | bool | `True` | Must match original start; the operation handle itself grants no content capability. |
+| `redact_sensitive` | bool | `True` | Must match original start. False warns and may return owner-authorized original content. |
+
+<!-- api-parameters:TrajectoryClient.review_status:end -->
+
+One read-route POST expects200. Returns pending metadata, succeeded.result with validated flattened completed/stopped review, or failed.error. Stopped is not Pass. Invalid UUID/modes reject before HTTP; malformed version/identity/digest/state raises ProviderError, other existing KumaError propagates. Reading can reconcile the original once-only accounting but never starts another review.
+
+#### TrajectoryClient.wait_review
+
+A synchronous Python waiter for asynchronous server work; no daemon or remote cancellation.
+
+<!-- api-parameters:TrajectoryClient.wait_review:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `operation_id` | str | Required | Existing public UUID; retain it and the original modes for later recovery. |
+| `expected_trace_id` | str \| None | `None` | Optional original trace coordinate checked on every terminal read; retain it with the UUID for defensive recovery. |
+| `wait_timeout` | float | `660` | Positive finite local seconds, including queue time; does not extend server execution or guarantee completion. |
+| `poll_interval` | float \| None | `None` | Finite0.1..60 second serial delay; None uses1 second. Each HTTP read is bounded by remaining wait time. |
+| `accept_media_omission` | bool | `True` | Reuse the original scoped-content choice; no all-account permission is inferred. |
+| `redact_sensitive` | bool | `True` | Reuse original operation privacy; False warns once and does not change capture retention. |
+
+<!-- api-parameters:TrajectoryClient.wait_review:end -->
+
+Returns the validated terminal review, including stopped. Failed operation/HTTP errors return control without retry; local timeout raises KumaTimeoutError with safe operation_id details. Cancellation propagates unchanged. Stopping this wait does not cancel server work, refund fees or delete completed results. Resume with the same ID rather than submitting a new paid review.
+
+#### TrajectoryClient.run_experiment
+
+Review each frozen dataset trace sequentially and preserve failed/missing cases.
+
+<!-- api-parameters:TrajectoryClient.run_experiment:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `name` | str | Required | Nonblank experiment label up to 200 characters, frozen by the server. |
+| `dataset_id` | str | Required | Owned dataset document with 1..100 ordered trace IDs. |
+| `idempotency_key` | str | Required | Required run identity; deterministic child keys recover completed trace reviews on explicit rerun. Changing name, dataset or limits changes children. |
+| `limits` | Mapping[str, Any] \| None | `None` | Optional per-trace budgets, forwarded unchanged to evaluate. |
+| `accept_media_omission` | bool | `True` | Permit scoped reviews. False retains legacy child-key derivation. True adds the mode to generated child keys; switching mode creates new logical child reviews and may incur another fee. |
+| `redact_sensitive` | bool | `True` | Per-operation privacy policy. False explicitly permits original bounded content after a warning; does not restore prior redaction or change later independent operations. |
+
+Optional recovery parameters:
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `progress_path` | str \| os.PathLike \| None | `None` | Existing-parent local JSON destination for atomic, metadata-only recovery. None preserves legacy behavior and writes no checkpoint. Reuse the same path and original operation parameters to resume. |
+| `on_progress` | Callable[[dict], None] \| None | `None` | Synchronous detached snapshot callback after each durable write and outside locks; requires progress_path. Failure stops further work but retains the written revision. |
+| `retry_failed` | Mapping[str, str] \| None | `None` | Selected failed/stopped trace IDs mapped to explicit 8..128-character ASCII attempt tokens; requires progress_path. Allowed token characters are letters, digits, period, underscore, colon and hyphen, starting with a letter or digit. Same token resumes the same attempt; a new token cannot resubmit a completed success or an uncertain prepared request. |
+
+<!-- api-parameters:TrajectoryClient.run_experiment:end -->
+
+See [durable experiment recovery](trajectory-platform.md#durable-experiment-recovery)
+for binding, cancellation, callback and local-storage limitations. Progress errors
+use closed safe categories and never include checkpoint contents or OS paths.
+
+**Returns:** Always a dict with exactly experiment, reviews and errors on normal return. experiment is a saved experiment receipt (dict), or None only when no review artifact was returned. reviews is an ordered list of validated completed/stopped review dicts. errors is an ordered list of {trace_id: str, code: str} for individual evaluate() KumaError failures; it contains no exception messages. If all evaluations raise KumaError, reviews is empty and experiment is None; the outer result is never None. A stopped artifact is retained in reviews, not errors, and does not establish successful Agent behavior or complete review.
+
+**Raises:** ValidationError: Invalid name/key before the dataset read, or unsafe child-key seed during iteration; these errors are not converted to per-trace errors. ProviderError: Invalid dataset response before evaluations begin. KumaError: Initial dataset read or final experiment save fails, with no returned wrapper. Only KumaError from individual evaluate() calls is accumulated. BaseException: Cancellation/KeyboardInterrupt propagates immediately; completed remote work is not rolled back. Unexpected non-KumaError also propagates.
+
+**Preconditions:** Use an owned frozen dataset and a credential authorized for its traces. Explicit recovery must preserve name, dataset, limits and the run key.
+
+**Postconditions:** Normal return preserves each returned artifact or per-trace error in input order. A raised read/save/cancellation error does not roll back remote work.
+
+**Security/Privacy:** Uses the existing authenticated trajectory boundary; errors contain safe categories, not exception text. Returned reviews remain caller-owned data.
+
+**Side Effects:** One dataset read, up to 100 explicit review requests and, only if reviews exist, one experiment write. No experiment is saved when every evaluation raises. Each newly completed review can charge its configured Judge fee; storage is separate. Does not run evaluated Agents, synthesize missing traces or calculate an overall ranking.

@@ -1,0 +1,116 @@
+{
+  "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.traces.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "requirements_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "judge_version": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "case_id": null,
+  "agent_version": null,
+  "review_engine": "kuma.l1.v1",
+  "execution_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "review_status": "completed",
+  "reason": null,
+  "attempts": [],
+  "coverage": {
+    "schema_version": "kuma.l1_coverage.v1",
+    "scope": "normalized_source_views",
+    "views": {
+      "task": {
+        "characters": 0,
+        "delivered_ranges": [],
+        "uncovered_ranges": [],
+        "fully_delivered": true
+      }
+    },
+    "view_delivery_complete": true,
+    "privacy_projected_windows": 0,
+    "source_delivery_complete": false,
+    "capture_completeness_certified": false,
+    "semantic_recall_certified": false,
+    "delivery_is_attention": false,
+    "calls_admitted": 0,
+    "outbound_body_bytes": 0,
+    "peak_model_concurrency": 0,
+    "limits": {
+      "decisions": 64,
+      "seconds": 600,
+      "source_bytes": 4194304,
+      "outbound_bytes": 8388608,
+      "concurrency": 4
+    }
+  },
+  "report": {
+    "schema_version": "kuma.quality_agent_report.v5",
+    "taxonomy_version": "kuma.process_issue_taxonomy.v2",
+    "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.traces.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tier": "full",
+    "location_semantics": "source_recorded",
+    "task_outcome": {
+      "value": "unknown",
+      "reason": "Not assessed."
+    },
+    "findings": [],
+    "coverage": {
+      "stages": [
+        "detector",
+        "call",
+        "claims",
+        "global"
+      ],
+      "unchecked_categories": [],
+      "failed_calls": [],
+      "malformed_outputs": {},
+      "evidence_gaps": [],
+      "notes": [],
+      "rejected_by_check": 0,
+      "uncertain_evidence": 0,
+      "delivery": {
+        "schema_version": "kuma.l1_coverage.v1",
+        "scope": "normalized_source_views",
+        "views": {
+          "task": {
+            "characters": 0,
+            "delivered_ranges": [],
+            "uncovered_ranges": [],
+            "fully_delivered": true
+          }
+        },
+        "view_delivery_complete": true,
+        "privacy_projected_windows": 0,
+        "source_delivery_complete": false,
+        "capture_completeness_certified": false,
+        "semantic_recall_certified": false,
+        "delivery_is_attention": false,
+        "calls_admitted": 0,
+        "outbound_body_bytes": 0,
+        "peak_model_concurrency": 0,
+        "limits": {
+          "decisions": 64,
+          "seconds": 600,
+          "source_bytes": 4194304,
+          "outbound_bytes": 8388608,
+          "concurrency": 4
+        }
+      }
+    },
+    "efficiency": {
+      "events": 1,
+      "events_clipped_in_review": 0,
+      "model_calls": 0,
+      "failed_calls": 0,
+      "prompt_tokens": 0,
+      "prompt_cache_hit_tokens": 0,
+      "completion_tokens": 0,
+      "latency_ms": 0,
+      "calls_by_stage": {}
+    },
+    "llm_calls": [],
+    "gates": {
+      "quotes_checked": 0,
+      "quotes_exact": 0,
+      "quotes_whitespace": 0,
+      "quotes_failed": 0,
+      "quote_pass_rate": null,
+      "dropped": {}
+    }
+  },
+  "process_labels": null
+}

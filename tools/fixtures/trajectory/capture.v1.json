@@ -1,0 +1,103 @@
+{
+  "schema_version": "kuma.capture.v1",
+  "capture_id": "cap_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "requirements": {
+    "schema_version": "kuma.trajectory_requirements.v1",
+    "name": "Inspect dimensions",
+    "version": "1",
+    "task_type": "",
+    "objective": "Inspect the object dimensions.",
+    "success_criteria": [
+      {
+        "id": "dimensions",
+        "description": "Report the recorded width.",
+        "priority": "required",
+        "evidence_expected": [
+          "Inspection result"
+        ]
+      }
+    ],
+    "constraints": [],
+    "tools": null,
+    "retry_policy": {
+      "normal_conditions": [],
+      "stop_conditions": []
+    },
+    "budgets": {
+      "duration_ms": null,
+      "cost_usd": null,
+      "tool_calls": null
+    },
+    "reference": null,
+    "limitations": []
+  },
+  "observation": {
+    "schema_version": "kuma.observation.v1",
+    "observation_id": "obs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "external_run_id": null,
+    "external_invocation_id": null,
+    "execution_status": "completed",
+    "evaluation_status": "not_performed",
+    "duration_ms": null,
+    "sdk_version": "0.3.9",
+    "spans": [
+      {
+        "attributes": {
+          "gen_ai.operation.name": "chat"
+        },
+        "duration_nano": 10,
+        "end_time_unix_nano": 110,
+        "events": [],
+        "kind": "internal",
+        "links": [],
+        "name": "model",
+        "parent_span_id": null,
+        "resource": {},
+        "scope": {
+          "name": "openinference.fixture",
+          "version": "0.1.38"
+        },
+        "span_id": "0000000000000001",
+        "start_time_unix_nano": 100,
+        "status": "unset",
+        "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "model_content": {
+          "schema_version": "kuma.model_content.v1",
+          "input": {
+            "status": "present",
+            "value": {
+              "messages": [
+                "historical input"
+              ]
+            }
+          },
+          "output": {
+            "status": "present",
+            "value": "Done"
+          }
+        }
+      }
+    ],
+    "dropped_count": 0,
+    "truncated": false,
+    "reasons": [],
+    "capture_status": "complete",
+    "capture_summary": {
+      "dropped_attributes_events": 0,
+      "dropped_log_fields": 0,
+      "dropped_log_records": 0,
+      "dropped_spans": 0,
+      "observed_log_records": 0,
+      "observed_spans": 1,
+      "retained_log_records": 0,
+      "retained_spans": 1,
+      "sampling_policy": "deterministic_topology_v1",
+      "schema_version": "defuzex.trace_capture_summary.v1",
+      "topology_complete": true
+    }
+  },
+  "instrumentation": {
+    "framework": "existing",
+    "status": "application_owned"
+  }
+}
