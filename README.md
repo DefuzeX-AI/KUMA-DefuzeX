@@ -5,7 +5,7 @@
 <h1 align="center">KUMA</h1>
 
 <p align="center">
-  <strong>See where the trajectory looks wrong.</strong>
+  <strong>See where the trajectory goes wrong.</strong>
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
 </p>
 
 Configure KUMA once. When the agent starts, the trajectory uploads on its own
-and comes back marked where it looks wrong. Generating test cases is optional,
+and comes back marked where it goes wrong. Generating test cases is optional,
 and KUMA does not launch your agent.
 
 <picture>
