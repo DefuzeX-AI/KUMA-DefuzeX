@@ -12,9 +12,9 @@
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">Simplified Chinese</a>
 </p>
 
-Configure KUMA once. When the agent starts, the trajectory uploads on its own
-and comes back marked where it goes wrong. Generating test cases is optional,
-and KUMA does not launch your agent.
+KUMA records a trajectory from an agent you already run. Wrap that call with
+`capture`, then judge the trajectory when you ask. Generating test cases is
+optional, and KUMA does not launch your agent.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
@@ -49,12 +49,21 @@ This checks the bundled example. To record your own agent, capture a trajectory.
 
 ## Capture a trajectory
 
-Install the capture extra for your framework, then wrap the call you already make:
+Install the capture extra for your framework, then wrap the function you already call:
 
 ```python
 from kuma import capture
 
 task = "The actual original task for this run."
+
+@capture(task, framework="langgraph", persist="local")
+def run():
+    return my_agent.invoke({"messages": [("user", task)]})
+```
+
+Use the same function as a context manager when you need the capture id:
+
+```python
 with capture(task, framework="langgraph", persist="local") as recorded:
     answer = my_agent.invoke({"messages": [("user", task)]})
 print(recorded.capture_id)

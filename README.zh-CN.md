@@ -12,7 +12,7 @@
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-KUMA 配置一次。Agent 启动后，轨迹会自动上传，并标出有问题的位置。生成测试 Case 是可选项。KUMA 不负责启动你的 Agent。
+KUMA 用 `capture` 记下你已经在跑的 Agent 的一条轨迹，你再决定要不要判它。生成测试 Case 是可选项。KUMA 不负责启动你的 Agent。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
@@ -47,12 +47,21 @@ Reason: Output exactly matched the published rule.
 
 ## 采集一条轨迹
 
-安装与框架匹配的采集扩展，然后包住你已经在做的调用：
+安装与框架匹配的采集扩展，然后包住你已经在调用的函数：
 
 ```python
 from kuma import capture
 
 task = "本次运行当时收到的原始任务。"
+
+@capture(task, framework="langgraph", persist="local")
+def run():
+    return my_agent.invoke({"messages": [("user", task)]})
+```
+
+需要拿到这次采集的 id 时，用同一个函数的上下文管理器：
+
+```python
 with capture(task, framework="langgraph", persist="local") as recorded:
     answer = my_agent.invoke({"messages": [("user", task)]})
 print(recorded.capture_id)
