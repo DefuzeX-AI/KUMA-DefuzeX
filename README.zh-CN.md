@@ -29,8 +29,6 @@ KUMA 先在本地采集 Agent 的正常执行，再由你显式上传并分析�
 
 ## 安装
 
-0.3.10 版本新增可选的 Java／外部进程 Trace 采集，通过本地 OTLP 接入，并提供免费的两轮 Java 示例。原有 Run 和 Judge 流程保持兼容。详见[发布说明](docs/releases.md)。
-
 需要 Python 3.10 或更高版本：
 
 ```bash
@@ -154,7 +152,9 @@ Reason: Output exactly matched the published rule.
 
 以下旧分析流程继续兼容；新接入请使用上面的统一入口。
 
-## 轨迹 Judge：只需一个 Kuma Key
+0.3.10 版本新增可选的 Java／外部进程 Trace 采集，通过本地 OTLP 接入，并提供免费的两轮 Java 示例。原有 Run 和 Judge 流程保持兼容。详见[发布说明](docs/releases.md)。
+
+### 轨迹 Judge：只需一个 Kuma Key
 
 从 0.4.0 起，直接提交已有轨迹和原始任务要求，不用生成 Case 或重新运行 Agent。
 设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；

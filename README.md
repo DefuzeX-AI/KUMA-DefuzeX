@@ -32,10 +32,6 @@ run your Agent or expose private evaluation logic.
 
 ## Install
 
-Version 0.3.10 adds optional Java/external-process Trace capture over local OTLP,
-with a free two-input Java example. Existing Run and Judge workflows are
-unchanged. See [release notes](docs/releases.md).
-
 Requires Python 3.10 or newer:
 
 ```bash
@@ -168,7 +164,11 @@ Optional CaseGen workflow; not required to capture and review an Agent you alrea
 
 The following older analysis workflow remains supported, not recommended for new orchestration.
 
-## Trajectory Judge: one Kuma Key
+Version 0.3.10 adds optional Java/external-process Trace capture over local OTLP,
+with a free two-input Java example. Existing Run and Judge workflows are
+unchanged. See [release notes](docs/releases.md).
+
+### Trajectory Judge: one Kuma Key
 
 From 0.4.0, review an existing trace without generating Cases or rerunning the Agent.
 Set `KUMA_API_KEY` with `sdk:observe` and `judge:run`; no model or storage key is needed.
