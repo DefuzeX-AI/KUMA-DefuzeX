@@ -81,12 +81,53 @@ def _verify_signatures() -> None:
         raise ValueError("retired requirements.py still exists")
 
 
+def _retired_scan_text(path: Path) -> str:
+    """Exclude only the retained taxonomy literal, never obsolete API names.
+
+    Legacy aggregate readers must still recognize the exact historical
+    missing-criteria topic. It is not an Agent Profile parameter. Only that
+    string in the module-level TOPICS frozenset is exempt; other strings,
+    identifiers and fields in the same file remain subject to the guard.
+    """
+    text = path.read_text(encoding="utf-8")
+    if path != ROOT / "src" / "kuma" / "trajectory_legacy_batch.py":
+        return text
+    for node in ast.parse(text).body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "TOPICS"
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "frozenset"
+            and len(node.value.args) == 1
+            and isinstance(node.value.args[0], ast.List)
+        ):
+            for item in node.value.args[0].elts:
+                if (
+                    isinstance(item, ast.Constant)
+                    and item.value == "missing_requirement"
+                ):
+                    rows = text.encode("utf-8").splitlines(keepends=True)
+                    start = sum(map(len, rows[: item.lineno - 1])) + item.col_offset
+                    end = (
+                        sum(map(len, rows[: item.end_lineno - 1])) + item.end_col_offset
+                    )
+                    return (
+                        text.encode("utf-8")[:start]
+                        + b" " * (end - start)
+                        + text.encode("utf-8")[end:]
+                    ).decode("utf-8")
+    return text
+
+
 def _verify_retired_terms() -> None:
     """Reject retired public API terms outside the explicit migration note."""
     matches = [
         path.relative_to(ROOT).as_posix()
         for path in _public_text_files()
-        if FORBIDDEN.search(path.read_text(encoding="utf-8"))
+        if FORBIDDEN.search(_retired_scan_text(path))
     ]
     if matches:
         raise ValueError("retired Agent Profile terms remain: " + ", ".join(matches))

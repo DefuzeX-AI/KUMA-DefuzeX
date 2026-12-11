@@ -6,6 +6,7 @@ No real account, grant, provider, or production endpoint is used.
 
 import copy
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -285,7 +286,9 @@ class CaptureReviewCompatibilityTests(unittest.TestCase):
         for values in cases:
             with (
                 self.subTest(values=values),
-                patch("kuma.capture.load_capture") as load,
+                patch.object(
+                    importlib.import_module("kuma.capture"), "load_capture"
+                ) as load,
                 self.assertRaises(ValidationError),
             ):
                 self.judge(**values)
