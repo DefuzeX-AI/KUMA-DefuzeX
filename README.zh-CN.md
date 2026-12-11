@@ -5,14 +5,14 @@
 <h1 align="center">KUMA</h1>
 
 <p align="center">
-  <strong>记录轨迹，再判这条轨迹。</strong>
+  <strong>看这条轨迹哪里看起来有问题。</strong>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-KUMA 从你已经在跑的 Agent 记录一条轨迹。包住这次调用，留下轨迹，再判同一条轨迹。生成测试 Case 是可选项。KUMA 不负责启动你的 Agent。
+KUMA 配置一次。Agent 启动后，轨迹会自动上传，并标出看起来有问题的位置。生成测试 Case 是可选项。KUMA 不负责启动你的 Agent。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">

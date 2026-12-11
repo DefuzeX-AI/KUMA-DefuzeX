@@ -5,16 +5,16 @@
 <h1 align="center">KUMA</h1>
 
 <p align="center">
-  <strong>Record the trajectory. Judge that trajectory.</strong>
+  <strong>See where the trajectory looks wrong.</strong>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">Simplified Chinese</a>
 </p>
 
-KUMA records a trajectory from an agent you already run. Wrap the call, keep
-the trace, and judge that same trace. Generating test cases is optional, and
-KUMA does not launch your agent.
+Configure KUMA once. When the agent starts, the trajectory uploads on its own
+and comes back marked where it looks wrong. Generating test cases is optional,
+and KUMA does not launch your agent.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
