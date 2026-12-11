@@ -16,6 +16,7 @@ include examples/instrumented_observation.py
 include examples/requirements-instrumentation.txt
 include tools/verify_capture.py
 include tools/verify_capture_boundaries.py
+include tools/verify_review.py
 include tools/verify_capture_mask.py
 include tools/verify_capture_decorators.py
 include tools/verify_capture_defaults.py

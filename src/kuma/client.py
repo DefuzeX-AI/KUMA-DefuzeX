@@ -24,6 +24,7 @@ from .repository.strategy_groups import (
     StrategyGroupCatalog,
     validate_strategy_group_catalog,
 )
+from .trajectory_privacy import REMOTE_WARNING, privacy_operation
 from .transport.backend import (
     DEFAULT_BASE_URL,
     BackendClient,
@@ -130,6 +131,97 @@ class KumaClient:
         from .trajectory_client import TrajectoryClient
 
         return TrajectoryClient(self, timeout=timeout)
+
+    @privacy_operation(
+        REMOTE_WARNING + " A capture review is also saved locally as plaintext."
+    )
+    def review(
+        self,
+        source: str,
+        *,
+        requirements: dict | None = None,
+        idempotency_key: str | None = None,
+        limits: Mapping[str, Any] | None = None,
+        wait_timeout: float = 660,
+        accept_media_omission: bool = True,
+        redact_sensitive: bool = True,
+        repo_path: str = ".",
+        storage_path: str | None = None,
+        expected_trace_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Review one capture/trace or resume a known operation through native L1 v5.
+
+        Args:
+            source: Exactly a local cap_ ID, owned service traces document ID or
+                native L1 public operation UUID, not a classic Case/Judge UUID.
+                No paths, URLs, ATIF or Mapping coercion.
+            requirements: Optional richer rules retaining the captured task, cap
+                source only. None uses saved rules; other source kinds reject it.
+            idempotency_key: Optional8..200 ASCII logical key, new requests only.
+                None binds final trace/native engine/normalized limits/raw/media.
+                Manual values stay verbatim. UUID recovery rejects non-None.
+            limits: Optional L1 Mapping of strict integer fields, new requests only:
+                decisions1..128(default64), seconds1..600(default600),
+                source_bytes1024..4194304(default4194304),
+                outbound_bytes1024..8388608(default8388608), concurrency1..4(default4).
+                Omitted fields use these defaults; bools/floats are rejected.
+                UUID recovery rejects even an empty Mapping.
+            wait_timeout: Positive finite total local wait seconds, default660,
+                including queue time. It does not change this client's configured
+                per-HTTP timeout or guarantee completion before the wait expires.
+            accept_media_omission: Strict bool, default True permits text/structure
+                scope with explicit gaps, not media understanding. Reuse on recovery.
+            redact_sensitive: Strict bool, default True retains remote protection.
+                False explicitly permits originals for this operation, warns first,
+                and never grants browser upload consent or restores lost content.
+            repo_path: Original workspace, default '.', cap source only. A nondefault
+                value with trace/UUID rejects before HTTP; no path is inferred.
+            storage_path: Original external capture parent, default None, cap only.
+                No store is selected or created for trace/UUID input.
+            expected_trace_id: Optional original traces ID for UUID recovery only.
+                None relies on server operation binding. New requests automatically
+                bind the uploaded/given trace and reject this extra coordinate.
+        Returns:
+            Validated flattened completed/stopped v5 review. Completed is not Agent
+            Pass; stopped/report-null is honest scope failure, not permission to retry.
+        Raises:
+            ValidationError: Invalid source/options/flags before any HTTP.
+            KumaError: Local capture/save, scope, storage, credit or service failure.
+            KumaTimeoutError: Known acceptance retains safe operation_id in details.
+                Unknown upload/start acceptance never fabricates a recovery UUID.
+            ProviderError: Wrong source/rules, malformed version/digest/remote result.
+            BaseException: Cancellation propagates without remote cancellation.
+        Preconditions:
+            Start/status requires judge:run; capture upload also needs sdk:observe.
+            Browser upload grants alone cannot authorize paid Judge. Caller owns source.
+        Postconditions:
+            UUID input performs only status reads, never start. Capture results are
+            retained locally before return. Old helpers and their keys are unchanged.
+        Side Effects:
+            Explicit capture load/upload if selected, at most one start then bounded
+            reads, no automatic retry/fallback/new paid key, Agent execution or sidecar.
+            Same-input/key explicit re-entry uses existing durable server identity.
+            Local save failure does not undo completed work; recover original intent.
+        Security/Privacy:
+            Uses existing owner/raw/media authorization and configured transport only.
+            Originals may be stored privately and sent to the Judge model; logs and
+            errors never expose them. No provider credential or server schema is added.
+        """
+        from ._review import perform_review
+
+        return perform_review(
+            self,
+            source,
+            requirements=requirements,
+            idempotency_key=idempotency_key,
+            limits=limits,
+            wait_timeout=wait_timeout,
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+            repo_path=repo_path,
+            storage_path=storage_path,
+            expected_trace_id=expected_trace_id,
+        )
 
     def __repr__(self) -> str:
         """Return a credential-safe diagnostic representation.

@@ -39,6 +39,12 @@ class PublicApi:
 
 CAPTURE_TRAJECTORY_APIS = (
     PublicApi(
+        "KumaClient.review",
+        "src/kuma/client.py",
+        "KumaClient.review",
+        check_signature_values=True,
+    ),
+    PublicApi(
         "instrument",
         "src/kuma/instrument.py",
         "instrument",
@@ -376,6 +382,15 @@ CAPTURE_TRAJECTORY_APIS = (
         "src/kuma/trajectory_client.py",
         "TrajectoryClient.run_experiment",
         check_signature_values=True,
+    ),
+    *(
+        PublicApi(
+            f"TrajectoryClient.{name}",
+            "src/kuma/trajectory_async.py",
+            f"_AsyncReviews.{name}",
+            check_signature_values=True,
+        )
+        for name in ("start_review", "review_status", "wait_review")
     ),
     PublicApi(
         "prepare_review",
@@ -783,7 +798,12 @@ def _validate_capture_trajectory_inventory() -> list[str]:
         ("src/kuma/openai.py", "_CaptureClient.capture"),
         ("src/kuma/observation.py", "ObservationSession.bind"),
         ("src/kuma/client.py", "KumaClient.trajectory"),
+        ("src/kuma/client.py", "KumaClient.review"),
         ("src/kuma/capture_store.py", "list_captures"),
+        *(
+            ("src/kuma/trajectory_async.py", f"_AsyncReviews.{name}")
+            for name in ("start_review", "review_status", "wait_review")
+        ),
     }
     for module in (
         "capture",

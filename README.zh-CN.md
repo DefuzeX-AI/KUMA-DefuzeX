@@ -13,25 +13,21 @@
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-KUMA 是一个不绑定框架的 Python SDK，用于评测 AI Agent。它将测试 Case
-按步骤交付为 Input，采集有界 Evidence，并通过官方或自定义 Provider 生成
-Judgment。KUMA 不负责运行被测 Agent，也不公开私有评测逻辑。
+KUMA 先在本地采集 Agent 的正常执行，再由你显式上传并分析同一条轨迹。
+本地采集无需 Kuma Key；远程分析需要相应权限并可能产生 Judge 费用，采集不会
+自动开始付费分析。CaseGen 和 Run 仍是可选流程。KUMA 不负责运行被测 Agent，
+也不公开私有评测逻辑。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
-  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA 工作流：生成 Case，逐个 Input 执行 Agent 并采集证据，最后由 Judge 评估完整运行。可选的本地观察不使用 Case 或 Judge。">
-</picture>
 
 ## 可以做什么
 
-- 运行可重复的 Case-to-Judgment 评测。
+- 采集真实执行、保留本地文件，再显式分析同一条轨迹。
+- 按需运行可重复的 Case-to-Judgment 评测。
 - 使用官方服务或自定义 Case 和 Judge Provider，包括全本地流程。
 - 从结果、文件变更、日志和可选 OpenTelemetry Trace 中采集结构化 Evidence。
 - 选择带版本的 Strategy Group，并通过 Agent Profile 描述被测 Agent。
 
 ## 安装
-
-0.3.10 版本新增可选的 Java／外部进程 Trace 采集，通过本地 OTLP 接入，并提供免费的两轮 Java 示例。原有 Run 和 Judge 流程保持兼容。详见[发布说明](docs/releases.md)。
 
 需要 Python 3.10 或更高版本：
 
@@ -62,7 +58,7 @@ print(recorded.capture_id)
 
 ```sh
 python -m kuma captures export cap_REPLACE_WITH_PRINTED_ID --output capture.json
-python -m kuma captures judge cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
+python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
 ```
 
 远程 Judge 仍需显式允许原文以及具备相应权限的凭据，并可能产生既有评审费用。
@@ -82,24 +78,27 @@ GenAI 通过 `instrumentation_backend="genai"` 显式启用，旧 OpenInference
 0.8.0 是包含采集内容默认变化的次版本更新；升级前请阅读上述边界，
 正式发布以 PyPI 和对应 GitHub Release 为准，候选或 main 不等于发行。
 
-## 轨迹 Judge：只需一个 Kuma Key
+## 评审刚才的轨迹（0.9.0）
 
-从 0.4.0 起，直接提交已有轨迹和原始任务要求，不用生成 Case 或重新运行 Agent。
-设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；
-不需要 DeepSeek、OpenRouter 或数据库 Key。
+使用具有 `sdk:observe`、`judge:run` 的 KUMA 凭据；浏览器上传授权本身不包含
+付费 Judge 权限。统一入口接受本地 capture ID、已有 trace ID，或仅恢复读取的
+原生 L1 operation UUID：
 
 ```python
 from kuma import KumaClient
 
-workspace = KumaClient().trajectory()
-trace = workspace.upload_atif(atif_document, requirements)
-review = workspace.evaluate(trace["id"], idempotency_key="my-run-001-review-01")
+review = KumaClient(timeout=30).review(recorded.capture_id, redact_sensitive=False)
+# Already uploaded: review = client.review(trace_id, redact_sensitive=False)
+# Known native UUID: client.review(operation_id, redact_sensitive=False)
 ```
 
-[完整接入步骤、任务/工具模板与可运行示例](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/trajectory-platform.md)。
-仅完成并校验通过的评审结算既有 Judge 固定费用；超时后使用相同输入和请求 Key 恢复。
-正常重试不自动扣分，缺证据就说无法确认，并保留具体步骤位置和实际评审覆盖。
-读取/导出另需 `sdk:read` 权限，旧 Key 不会被静默增加权限。
+此调用显式允许本次操作发送原文；仅完成且校验通过的评审结算既有 Judge 费用。
+completed 不等于 Agent 成功。超时后保留原 source、规范化预算、原文/媒体选择及
+请求 Key；已知 UUID 的恢复不会再 start。不会自动付费 Judge、回退旧引擎、
+换新 Key、取消远端任务或重跑 Agent。
+
+0.9.0 是次版本更新：现有升级提醒不会自动安装或中断任务。旧接口、签名、
+默认引擎及 Key 规则仍兼容。详见[统一评审入口](docs/trajectory-platform.md)。
 
 ## 快速开始
 
@@ -139,3 +138,37 @@ Reason: Output exactly matched the published rule.
 ## 项目链接
 
 [安全策略](SECURITY.md) · [贡献说明](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
+
+## 可选 CaseGen
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
+  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA 工作流：生成 Case，逐个 Input 执行 Agent 并采集证据，最后由 Judge 评估完整运行。可选的本地观察不使用 Case 或 Judge。">
+</picture>
+
+可选 CaseGen 工作流；采集并评审已经运行的 Agent 不必先生成 Case。
+
+## 兼容与历史参考
+
+以下旧分析流程继续兼容；新接入请使用上面的统一入口。
+
+0.3.10 版本新增可选的 Java／外部进程 Trace 采集，通过本地 OTLP 接入，并提供免费的两轮 Java 示例。原有 Run 和 Judge 流程保持兼容。详见[发布说明](docs/releases.md)。
+
+### 轨迹 Judge：只需一个 Kuma Key
+
+从 0.4.0 起，直接提交已有轨迹和原始任务要求，不用生成 Case 或重新运行 Agent。
+设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；
+不需要 DeepSeek、OpenRouter 或数据库 Key。
+
+```python
+from kuma import KumaClient
+
+workspace = KumaClient().trajectory()
+trace = workspace.upload_atif(atif_document, requirements)
+review = workspace.evaluate(trace["id"], idempotency_key="my-run-001-review-01")
+```
+
+[完整接入步骤、任务/工具模板与可运行示例](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/trajectory-platform.md)。
+仅完成并校验通过的评审结算既有 Judge 固定费用；超时后使用相同输入和请求 Key 恢复。
+正常重试不自动扣分，缺证据就说无法确认，并保留具体步骤位置和实际评审覆盖。
+读取/导出另需 `sdk:read` 权限，旧 Key 不会被静默增加权限。

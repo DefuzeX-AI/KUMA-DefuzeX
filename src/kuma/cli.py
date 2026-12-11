@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from ._review_cli import add_review_parser
 from .capture_cli import add_capture_parser
 from .client import DEFAULT_BASE_URL, KumaClient
 from .config import _validate_strategy_scan
@@ -230,7 +231,12 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the public CLI parser without performing I/O."""
     parser = argparse.ArgumentParser(prog="kuma")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for register in (_add_update_parser, add_capture_parser, add_login_parser):
+    for register in (
+        _add_update_parser,
+        add_capture_parser,
+        add_login_parser,
+        add_review_parser,
+    ):
         register(subparsers)
     whoami = subparsers.add_parser(
         "whoami", help="validate KUMA_API_KEY and show entitlements"

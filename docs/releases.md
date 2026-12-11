@@ -6,7 +6,46 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
-## 0.8.0 candidate
+## 0.9.0 release scope
+
+This minor update adds one recommended trajectory review entry:
+`KumaClient.review(source, ...)` and `kuma review SOURCE --output PATH`.
+Capture locally without login, then explicitly request native L1 review of a
+saved capture or uploaded trace. A known native L1 operation UUID only resumes
+status reads. ATIF is explicitly uploaded first, not guessed from a path/Mapping.
+
+Old interfaces remain supported: `judge_capture`/`captures judge`,
+`evaluate`/`reviews.run`, explicit start/status/wait and saved v3/v4 reports keep
+their signatures, default engines, request keys and recovery meanings. No warnings
+or retirement dates are added. Existing experiment/checkpoint identities, capture,
+GenAI/OpenInference/Anthropic integrations and upload consent are unchanged.
+Native v5/taxonomyv2, bounded delivery/source coordinates, nullable attempt metadata
+and saved-review aggregation/calibration have separate strict readers; schemas
+are never relabeled or silently downgraded. Caller run_name is grouping metadata,
+not invented Agent identity. Completed review does not mean Agent Pass.
+
+An accepted operation can be recovered by its public UUID. Local timeout or
+cancellation does not cancel remote work, prove zero provider cost, create a new
+idempotency key or authorize a retry. No automatic paid fallback is added.
+Normalized-view delivery is distinct from complete capture, model attention and
+semantic recall. Raw/media capabilities remain explicit per operation. Optional
+caller-declared `run_name` metadata does not change the original capture/ATIF or
+assert Agent identity.
+
+Review compatible server availability and the trajectory guide before upgrading.
+This minor version triggers the existing upgrade reminder; it never installs an
+update or interrupts a running Agent. Pricing, provider clients, credentials and
+Python >=3.10 remain unchanged. Browser upload grants do not authorize paid Judge;
+explicit raw/media permissions remain mandatory. New automatic keys bind final
+trace/normalized limits/choices; recover old requests with their old key or UUID.
+
+These notes describe the release scope, not publication or deployment evidence.
+Public required CI, immutable tag/Release and official PyPI installation remain
+separate release gates; consult the matching published Release for availability.
+
+<a id="080-candidate"></a>
+
+## 0.8.0 release scope
 
 This minor release changes new capture content defaults: recorded content is
 retained unless the caller excludes it with `mask_spans` or `@block`. It does not
