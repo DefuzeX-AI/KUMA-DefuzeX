@@ -16,11 +16,6 @@ KUMA records a trajectory from an agent you already run. Wrap that call with
 `capture`, then judge the trajectory when you ask. Generating test cases is
 optional, and KUMA does not launch your agent.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
-  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA workflow: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Optional local observation does not use Case or Judge.">
-</picture>
-
 ## Install
 
 Python 3.10 or newer.
@@ -48,6 +43,8 @@ Reason: Output exactly matched the published rule.
 This checks the bundled example. To record your own agent, capture a trajectory.
 
 ## Capture a trajectory
+
+<img src="docs/assets/kuma-calls-light.svg" width="1440" alt="An agent runs a test set and produces a trajectory. A human engineer can write an evaluation report and improvement ideas. KUMA is the bypass: send the trajectory to the DefuzeX website or keep it local, run judge, and return an annotation verdict.">
 
 Install the capture extra for your framework, then wrap the function you already call:
 
@@ -97,6 +94,11 @@ A completed review can charge the configured Judge fee.
 Templates: [capture guide](docs/capture-lifecycle.md) · [trajectory platform](docs/trajectory-platform.md).
 
 ## Optional: generate cases
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
+  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="Optional case generation: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Observe-only mode does not use a Case or Judge.">
+</picture>
 
 KUMA can also generate cases and deliver them as inputs. Use this when you want
 a test case instead of the task the agent was already given. Difficulty levels

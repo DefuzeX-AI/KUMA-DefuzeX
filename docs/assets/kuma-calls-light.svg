@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="800" viewBox="0 0 1440 800" role="img" aria-labelledby="title desc">
+<title id="title">KUMA closes the improvement loop</title>
+<desc id="desc">An agent runs a test set and produces a trajectory. A human engineer can turn that trajectory into an evaluation report and improvement ideas. KUMA is the bypass: the trajectory is sent to the DefuzeX website or kept local, a judge command returns an annotation verdict and improvement ideas, and those go back to the agent.</desc>
+<defs>
+ <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#167AB7"/><stop offset="1" stop-color="#7956CB"/></linearGradient>
+ <filter id="shadow" x="-8%" y="-8%" width="116%" height="124%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#16263F" flood-opacity=".05"/></filter>
+ <marker id="arrow" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M2 2 9 6 2 10" fill="none" stroke="#8DA2BF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+ <marker id="arrowBrand" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M2 2 9 6 2 10" fill="none" stroke="#7956CB" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+</defs>
+<rect width="1440" height="800" rx="28" fill="#F5F7FC"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<rect x="48" y="32" width="40" height="40" rx="11" fill="none" stroke="#16263F" stroke-width="2.2"/>
+<path d="M60 42 V62 M60 52 L76 42 M60 52 L76 62" fill="none" stroke="url(#brand)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(100 36) scale(.22)" fill="none" stroke="#16263F" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"><path d="M0 0 V138 M0 70 L88 0 M0 70 L92 138" stroke="url(#brand)"/><path d="M142 0 V94 C142 126 162 142 192 142 S242 126 242 94 V0"/><path d="M300 138 V0 L360 82 L420 0 V138"/><path d="M478 138 L536 0 L594 138 M501 86 H571"/></g>
+<text x="1392" y="58" font-size="14" fill="#8DA2BF" font-weight="600" text-anchor="end" letter-spacing=".4">RECURSIVE SELF-IMPROVEMENT</text>
+
+<!-- Agent -->
+<rect x="48" y="112" width="340" height="500" rx="24" fill="#FFFFFF" stroke="#DCE4F0" filter="url(#shadow)"/>
+<rect x="72" y="136" width="34" height="34" rx="10" fill="#EEF3FB"/>
+<text x="89" y="158" font-size="15" fill="#167AB7" font-weight="700" text-anchor="middle">01</text>
+<text x="118" y="159" font-size="26" fill="#16263F" font-weight="700">Agent</text>
+<text x="72" y="198" font-size="16" fill="#60718A">Runs a test set.</text>
+<rect x="72" y="224" width="292" height="248" rx="18" fill="#15263E"/>
+<text x="218" y="330" font-size="26" fill="#FFFFFF" font-weight="700" text-anchor="middle">Your agent</text>
+<text x="218" y="364" font-size="15" fill="#9FB4CC" text-anchor="middle">The test set is the input.</text>
+<text x="218" y="400" font-size="15" fill="#80D8FF" text-anchor="middle">It produces a trajectory.</text>
+<rect x="72" y="496" width="292" height="84" rx="16" fill="#F3EEFB"/>
+<text x="218" y="530" font-size="15" fill="#7956CB" font-weight="700" text-anchor="middle">Next run</text>
+<text x="218" y="554" font-size="14" fill="#60718A" text-anchor="middle">Uses the ideas that come back.</text>
+
+<path d="M388 362 H448" fill="none" stroke="#8DA2BF" stroke-width="2" marker-end="url(#arrow)"/>
+
+<!-- Trajectory -->
+<rect x="460" y="112" width="300" height="500" rx="24" fill="#FFFFFF" stroke="#DCE4F0" filter="url(#shadow)"/>
+<rect x="484" y="136" width="34" height="34" rx="10" fill="#E9F7F3"/>
+<text x="501" y="158" font-size="15" fill="#087D72" font-weight="700" text-anchor="middle">02</text>
+<text x="530" y="159" font-size="26" fill="#16263F" font-weight="700">Trajectory</text>
+<text x="484" y="206" font-size="16" fill="#60718A">What the agent did</text>
+<text x="484" y="230" font-size="16" fill="#60718A">on that test set.</text>
+<rect x="484" y="300" width="252" height="150" rx="16" fill="#F4FBFA"/>
+<rect x="508" y="348" width="204" height="8" rx="4" fill="#087D72" opacity=".25"/>
+<rect x="508" y="368" width="164" height="8" rx="4" fill="#087D72" opacity=".45"/>
+<rect x="508" y="388" width="184" height="8" rx="4" fill="#087D72" opacity=".7"/>
+<text x="484" y="490" font-size="15" fill="#60718A">One run. Two ways to read it.</text>
+
+<path d="M760 206 H824" fill="none" stroke="#8DA2BF" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M760 474 H824" fill="none" stroke="#7956CB" stroke-width="2" marker-end="url(#arrowBrand)"/>
+
+<!-- Human -->
+<rect x="836" y="112" width="556" height="180" rx="24" fill="#FFFFFF" stroke="#DCE4F0" filter="url(#shadow)"/>
+<text x="860" y="156" font-size="22" fill="#16263F" font-weight="700">Human engineer</text>
+<text x="860" y="184" font-size="15" fill="#60718A">Reads the trajectory.</text>
+<rect x="860" y="208" width="248" height="56" rx="14" fill="#F7F8FB" stroke="#EEF1F6"/>
+<text x="984" y="242" font-size="15" fill="#16263F" font-weight="650" text-anchor="middle">Evaluation report</text>
+<rect x="1124" y="208" width="244" height="56" rx="14" fill="#FFF9EE" stroke="#F3E6C8"/>
+<circle cx="1164" cy="236" r="9" fill="#FFF6E0" stroke="#C9841A" stroke-width="1.7"/>
+<path d="M1160 248 h8 M1162 252 h4" fill="none" stroke="#C9841A" stroke-width="1.5" stroke-linecap="round"/>
+<text x="1184" y="242" font-size="15" fill="#16263F" font-weight="650">Improvement ideas</text>
+
+<!-- KUMA -->
+<rect x="836" y="316" width="556" height="296" rx="24" fill="#FFFFFF" stroke="#7956CB" stroke-width="1.75" filter="url(#shadow)"/>
+<rect x="860" y="340" width="78" height="26" rx="13" fill="#F3EEFB"/>
+<text x="899" y="358" font-size="12" fill="#7956CB" font-weight="700" text-anchor="middle" letter-spacing=".6">BYPASS</text>
+<text x="950" y="359" font-size="22" fill="#16263F" font-weight="700">KUMA</text>
+<text x="860" y="396" font-size="15" fill="#60718A">Replaces the engineer on the same trajectory.</text>
+
+<rect x="860" y="420" width="300" height="88" rx="16" fill="#EEF3FB"/>
+<text x="1010" y="458" font-size="16" fill="#16263F" font-weight="700" text-anchor="middle">DefuzeX website</text>
+<text x="1010" y="482" font-size="13" fill="#60718A" text-anchor="middle">or keep it local</text>
+<path d="M1176 464 H1220" fill="none" stroke="#8DA2BF" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1232" y="420" width="136" height="88" rx="16" fill="#15263E"/>
+<text x="1300" y="470" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">judge</text>
+
+<rect x="860" y="528" width="508" height="60" rx="16" fill="#F8F5FE"/>
+<text x="884" y="554" font-size="15" fill="#16263F" font-weight="700">Annotation verdict</text>
+<text x="884" y="574" font-size="13" fill="#60718A">Returned to the user, with improvement ideas.</text>
+
+<path d="M1114 612 V656 H218 V612" fill="none" stroke="#7956CB" stroke-width="2" marker-end="url(#arrowBrand)"/>
+<rect x="548" y="638" width="280" height="36" rx="18" fill="#F3EEFB"/>
+<text x="688" y="661" font-size="14" fill="#7956CB" font-weight="700" text-anchor="middle">Ideas return to the agent</text>
+</g>
+</svg>

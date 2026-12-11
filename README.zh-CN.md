@@ -14,11 +14,6 @@
 
 KUMA 用 `capture` 记下你已经在跑的 Agent 的一条轨迹，你再决定要不要判它。生成测试 Case 是可选项。KUMA 不负责启动你的 Agent。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
-  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA 工作流：生成 Case，逐个 Input 执行 Agent 并采集证据，最后由 Judge 评估完整运行。可选的本地观察不使用 Case 或 Judge。">
-</picture>
-
 ## 安装
 
 需要 Python 3.10 或更高版本。
@@ -46,6 +41,8 @@ Reason: Output exactly matched the published rule.
 这只检查自带示例。要记录你自己的 Agent，请采集一条轨迹。
 
 ## 采集一条轨迹
+
+<img src="docs/assets/kuma-calls-light.svg" width="1440" alt="Agent 跑测试集并生成轨迹。人类工程师可以写出评测报告和改进思路。KUMA 是旁路：轨迹送到 DefuzeX 网站或留在本地，运行 judge，返回标注结论。">
 
 安装与框架匹配的采集扩展，然后包住你已经在调用的函数：
 
@@ -95,6 +92,11 @@ review = workspace.evaluate(trace["id"], idempotency_key="my-run-001-review-01")
 模板：[采集指南](docs/capture-lifecycle.md) · [轨迹平台](docs/trajectory-platform.md)。
 
 ## 可选：生成 Case
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
+  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="可选的 Case 生成：生成 Case，逐个 Input 执行 Agent 并采集证据，再由 Judge 评估完整运行。只观察的模式不使用 Case 或 Judge。">
+</picture>
 
 KUMA 也可以生成 Case，并把它作为输入交给 Agent。需要一份测试 Case、而不是 Agent 当时已经在做的任务时，再用这条路径。难度和文件跟踪见 [SDK 指南](docs/sdk-guide.md)。
 
