@@ -14,6 +14,23 @@ This page documents the stable user-facing Python entry points. Types, defaults,
 ranges, side effects, and failure behavior match the current implementation.
 KUMA uses keyword-only arguments for its main APIs so call sites remain readable.
 
+## 哪次调用需要 Key
+
+`capture`（含 `@capture`）只记录轨迹，不会调用 Judge。
+只有上传或评判时才需要 `KUMA_API_KEY`，或传给 `KumaClient(api_key=...)`。
+
+| 调用 | Key |
+| --- | --- |
+| `capture`、`@capture`、`observe`、`export_capture`、`list_captures` | 不需要 |
+| `judge_capture`、`kuma captures judge` | `sdk:observe` 和 `judge:run` |
+| `TrajectoryClient.upload_atif` | `sdk:observe` |
+| `TrajectoryClient.evaluate` | `judge:run` |
+| 使用官方 Case 或官方 Judge 的 `create_run` | `KUMA_API_KEY` |
+| 本地 Provider 且 `judge=False` 的 `create_run` | 不需要 |
+
+`login()` 保存的是浏览器上传授权，不含 `judge:run`。
+完成的 `judge_capture` 或 `evaluate` 可能收取已配置的 Judge 费用。
+
 ## Normal execution capture (0.5.0)
 
 `capture(task, ...)` binds the original task before normal Agent execution and automatically
@@ -664,6 +681,7 @@ Load one durable ID and atomically export its task-bound document without overwr
 ### judge_capture
 
 Explicitly review a saved execution using one Kuma credential and the bound task.
+The key needs `sdk:observe` and `judge:run`. `capture` does not call this.
 
 <!-- api-parameters:judge_capture:start -->
 
@@ -1048,6 +1066,7 @@ Upload existing ATIF without collecting or executing an Agent.
 ### TrajectoryClient.evaluate
 
 Run the private process Judge on one owned stored trace, without running the Agent.
+The key needs `judge:run`. Upload the trace first with a key that has `sdk:observe`.
 
 <!-- api-parameters:TrajectoryClient.evaluate:start -->
 
