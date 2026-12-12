@@ -41,6 +41,7 @@ from kuma.evidence.tracking.logs import LogState, LogTracker
 from kuma.evidence.tracking.snapshot import SnapshotEntry, Snapshotter
 from kuma.exceptions import KumaPermissionError, KumaRateLimitError
 from kuma.providers import official_judge
+from kuma.repository.agent_profiles import _load_schema_file
 from kuma.repository.json_schema import (
     validate_schema,
     validate_structured_input,
@@ -432,6 +433,24 @@ class ContractFixes(unittest.TestCase):
             path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
             with self.assertRaises(ValidationError):
                 _read_json_file(path)
+
+    def test_file_readers_enforce_container_limit_before_recursive_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "schema.json"
+            for reader, code in (
+                (_read_json_file, "tool_capabilities_invalid"),
+                (_load_schema_file, "schema_invalid"),
+            ):
+                for depth in (256, 257):
+                    path.write_text(
+                        '{"x":' * depth + "0" + "}" * depth, encoding="utf-8"
+                    )
+                    if depth == 256:
+                        reader(path)
+                    else:
+                        with self.assertRaises(ValidationError) as error:
+                            reader(path)
+                        self.assertEqual(error.exception.code, code)
 
     def test_legacy_client_errors_keep_stable_code_and_class(self):
         quota = LimitExceededError("Quota.", code="quota_exhausted", retryable=False)

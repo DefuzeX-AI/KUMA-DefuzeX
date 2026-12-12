@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from .._json_values import FrozenMap
+from .._json_values import FrozenMap, detach_json
 from ..errors import ValidationError
 from .json_schema import validate_schema, validate_structured_input
 
@@ -234,8 +234,8 @@ def _load_schema_file(path: Path) -> Mapping[str, Any]:
             code="schema_invalid",
         )
     try:
-        schema = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        schema = detach_json(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValidationError(
             "Input schema file is unreadable or invalid JSON", code="schema_invalid"
         ) from exc
