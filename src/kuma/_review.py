@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from types import MappingProxyType
 from typing import Any
 
-from .errors import KumaTimeoutError, ProviderError, ValidationError
+from ._json_values import FrozenMap
+from .errors import KumaError, KumaTimeoutError, ProviderError, ValidationError
 from .trajectory_async import _expected_trace, operation_id, wait_options
 from .trajectory_privacy import checked_policy
 from .trajectory_wire import export_digest
@@ -34,12 +34,19 @@ def _source_kind(source: str) -> str:
 
 
 def _key(
-    trace_id: str, key: str | None, limits: dict, media: bool, privacy: bool
+    trace_id: str,
+    key: str | None,
+    limits: dict,
+    media: bool,
+    privacy: bool,
+    retry: bool = False,
 ) -> str:
     """Bind a new facade request to final trace/engine/budgets/modes, never an old helper key.
 
     Explicit manual keys retain their exact value. Recovery through older methods
     must keep their original key or UUID, not substitute this facade's auto key.
+    ``retry=True`` selects one distinct, recoverable attempt. A lost
+    start response must not create another paid operation on re-entry.
     """
     if key is not None:
         if (
@@ -57,6 +64,8 @@ def _key(
         "accept_media_omission": media,
         "redact_sensitive": privacy,
     }
+    if retry:
+        seed["attempt"] = "retry-v1"
     return "review-" + hashlib.sha256(encoded(seed)).hexdigest()
 
 
@@ -70,6 +79,15 @@ def _options(kind: str, options: dict) -> tuple[dict | None, float]:
     if type(options["accept_media_omission"]) is not bool:
         raise ValidationError("accept_media_omission must be a boolean")
     _expected_trace(options["expected_trace_id"])
+    if type(options["retry"]) is not bool:
+        raise ValidationError("retry must be a boolean")
+    if options["retry"] and (
+        kind == "operation" or options["idempotency_key"] is not None
+    ):
+        raise ValidationError(
+            "retry starts a new review; it cannot be combined with an "
+            "operation UUID or an explicit idempotency key"
+        )
     timeout, _ = wait_options(options["wait_timeout"], None)
     if kind != "capture" and (
         options["requirements"] is not None
@@ -142,7 +160,7 @@ def _wait(
             redact_sensitive=options["redact_sensitive"],
         )
     except KumaTimeoutError as error:
-        error.details = MappingProxyType({"operation_id": identity})
+        error.details = FrozenMap({"operation_id": identity})
         raise
 
 
@@ -170,6 +188,7 @@ def perform_review(client: Any, source: str, **options: Any) -> dict:
         limits,
         options["accept_media_omission"],
         options["redact_sensitive"],
+        options["retry"],
     )
     accepted = workspace.start_review(
         trace_id,
@@ -178,7 +197,14 @@ def perform_review(client: Any, source: str, **options: Any) -> dict:
         accept_media_omission=options["accept_media_omission"],
         redact_sensitive=options["redact_sensitive"],
     )
-    result = _wait(workspace, accepted["operation_id"], trace_id, timeout, options)
+    try:
+        result = _wait(workspace, accepted["operation_id"], trace_id, timeout, options)
+    except KumaError as error:
+        if options["idempotency_key"] is None and getattr(
+            error, "_operation_failed", False
+        ):
+            _explain_retry(error, options["retry"])
+        raise
     if kind == "capture":
         from .capture_store import save_review
 
@@ -186,3 +212,23 @@ def perform_review(client: Any, source: str, **options: Any) -> dict:
             raise ProviderError("Review does not match the submitted task and rules")
         save_review(directory, result, redact_sensitive=options["redact_sensitive"])
     return result
+
+
+def _explain_retry(error: KumaError, retry: bool) -> None:
+    """Tell the caller that re-running the same request returns this failure.
+
+    The automatic key is derived from the request content, so an identical
+    re-run recovers this stored failed operation instead of paying again.
+    """
+    hint = (
+        "This retry also failed. Repeating --retry recovers this attempt. "
+        "Only a new explicit idempotency key can start another separately billed review."
+        if retry
+        else "Re-running the same review returns this stored failure; pass "
+        "--retry (retry=True) to start a new, separately billed review."
+    )
+    if error.args and isinstance(error.args[0], str):
+        error.args = (f"{error.args[0]} {hint}", *error.args[1:])
+    else:
+        error.args = (hint,)
+    error.details = FrozenMap({**error.details, "retry_available": not retry})

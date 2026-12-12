@@ -56,6 +56,7 @@ changing keys can charge another review. No new sidecar/state platform is create
 | `repo_path` | str | `'.'` | Capture-only original workspace. Trace/UUID input rejects a nondefault value before HTTP. |
 | `storage_path` | str \| None | `None` | Capture-only original external parent; other source kinds reject non-None without probing it. |
 | `expected_trace_id` | str \| None | `None` | Optional original traces coordinate for UUID recovery only. None relies on server binding; new requests bind their actual trace automatically. |
+| `retry` | bool | `False` | New requests without a manual key only. True selects one separately billable retry per identical automatic request. Repeat True to recover that attempt after a lost response. False selects the original. The SDK does not verify a previous failure. Rejected with an operation UUID or `idempotency_key`. CLI: `--retry`. |
 
 <!-- api-parameters:KumaClient.review:end -->
 
@@ -708,7 +709,7 @@ with/async-with form to inspect each session; there is no shared last-session.
 | --- | --- | --- | --- |
 | `task` | str | Required | Actual original task, nonblank1..12000 characters, retained as supplied. mask_spans does not filter tasks/rules. The Agent input is caller-owned and never mutated. No success/reference is invented. |
 | `name` | str \| None | `None` | Optional nonblank UTF-8 transient session label, at most256 characters. Decorators default to the function name; contexts default to None. No synthetic span, archive field, task or Agent identity is created. |
-| `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph explicitly enable the supported optional hook. anthropic requires genai and client >=0.51.0,<1 without native tracing. |
+| `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph explicitly enable the supported optional hook. anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Existing SDK-compatible provider, preserved as-is. None reuses compatible global/established KUMA wiring, or creates a private no-exporter provider for an explicit selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing Agent workspace, default current directory; no scanning. |
@@ -766,9 +767,9 @@ Read at most limit summaries, newest local file first; never emit task/body cont
 
 <!-- api-parameters:list_captures:end -->
 
-**Returns:** List of metadata dicts sorted by file modification time then name, newest first. Each has capture_id, execution_status, capture_status, span_count, operation_counts and reasons. Counts describe retained observations, not inferred Agent activity.
+**Returns:** List of metadata dicts sorted by file modification time then name, newest first. Each has capture_id, execution_status, capture_status, span_count, operation_counts and reasons. Counts describe retained observations, not inferred Agent activity. A file that cannot be loaded is listed with capture_status "unreadable", None counts, reasons ["capture_unreadable"] and its stable error_code.
 
-**Raises:** ValidationError: Invalid limit or invalid stored capture content. ConfigurationError: Absent/unreadable/unsafe store or file; no fake complete entry.
+**Raises:** ValidationError: Invalid limit. ConfigurationError: Absent/unreadable/unsafe store or file; no fake complete entry.
 
 **Side Effects:** Bounded no-follow local file reads with handles closed on completion/failure. Does not create a store, read credentials, contact a service or output task bodies.
 
@@ -781,7 +782,7 @@ Construct a one-shot local capture; prefer the capture() factory.
 | --- | --- | --- | --- |
 | `task` | str | Required | Original nonblank task, 1..12000 characters; caller-supplied and not masked. |
 | `name` | str \| None | `None` | Transient display label, None or nonblank UTF-8 text up to256 characters. Decorators default to their function name; never archived or used as identity. |
-| `framework` | str \| None | `None` | existing, openai, langchain, langgraph or anthropic selects wiring. Anthropic requires the genai backend and client >=0.51.0,<1; native tracing-capable clients are rejected before owned setup. None (default) uses instrument's selection, otherwise existing wiring. |
+| `framework` | str \| None | `None` | existing, openai, langchain, langgraph or anthropic selects wiring. Anthropic requires the genai backend and client >=0.51.0,<3; spans from the client's built-in tracing are ignored as duplicates of the owned hook's span. None (default) uses instrument's selection, otherwise existing wiring. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
@@ -1523,7 +1524,7 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:instrument:start -->
 | Argument | Type | Required/default | Meaning |
 | --- | --- | --- | --- |
-| `framework` | str \| bool \| None | `None` | openai, langchain, langgraph or anthropic installs/reuses that integration. Anthropic requires genai and client >=0.51.0,<1 without native tracing. True reads KUMA_CAPTURE_FRAMEWORK; None does so only when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future KUMA default selection, without uninstalling existing hooks. |
+| `framework` | str \| bool \| None | `None` | openai, langchain, langgraph or anthropic installs/reuses that integration. Anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. True reads KUMA_CAPTURE_FRAMEWORK; None does so only when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future KUMA default selection, without uninstalling existing hooks. |
 | `tracer_provider` | Any | `None` | Optional existing provider for the selected integration. Ownership and conflict rules are identical to capture's explicit framework option; user exporters and global providers are unchanged. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 <!-- api-parameters:instrument:end -->

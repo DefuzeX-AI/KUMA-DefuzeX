@@ -13,6 +13,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO, Literal
 
+from ._file_lock import lock_file, unlock_file
 from ._runtime_filesystem import (
     default_lock_path,
     default_runtime_root,
@@ -81,32 +82,6 @@ def resolve_runtime_mode(*, allow_local: bool) -> RuntimeMode:
         "KUMA runs must start inside the same Docker container as the Agent; "
         "use allow_local=True only for development tests."
     )
-
-
-def _lock_file(handle: BinaryIO) -> None:
-    """Acquire the platform file lock without blocking another active Run."""
-    handle.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _unlock_file(handle: BinaryIO) -> None:
-    """Release a previously acquired platform file lock."""
-    handle.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _resolve_lock_path(path: Path | None) -> Path:
@@ -184,7 +159,7 @@ def _claim_lock_handle(handle: BinaryIO) -> None:
     """
     failed = False
     try:
-        _lock_file(handle)
+        lock_file(handle, blocking=False)
     except OSError:
         with suppress(OSError):
             handle.close()
@@ -229,7 +204,7 @@ def _write_lock_metadata(handle: BinaryIO, run_id: str) -> None:
         os.fsync(handle.fileno())
     except BaseException as exc:
         with suppress(OSError):
-            _unlock_file(handle)
+            unlock_file(handle)
         with suppress(OSError):
             handle.close()
         if isinstance(exc, OSError):
@@ -304,7 +279,7 @@ class ContainerRunLock:
         self._handle = None
         release_failed = False
         try:
-            _unlock_file(handle)
+            unlock_file(handle)
             handle.close()
         except OSError:
             with suppress(OSError):

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from typing import Any
 
+from ._json_values import canonical_digest
 from .trajectory_l1_coverage import _count, _require
 
 
@@ -19,15 +18,7 @@ def _digest(value: Any) -> None:
 
 def _hash(value: Any) -> str:
     """Hash finite public JSON with the workspace canonical UTF-8 serialization."""
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
+    return canonical_digest(value, ascii=False)
 
 
 def labels(value: Any, categories: dict, *, report: dict | None = None) -> None:

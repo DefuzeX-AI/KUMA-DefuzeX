@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from ._json_values import detach_json
+from ._json_values import canonical_text, detach_json
 from .errors import ProviderError, ValidationError
 from .evidence.observation_capture import MAX_OBSERVATION_BYTES
 from .evidence.runtime_trace_contract import _require, _span, _validate_capture
@@ -46,9 +45,7 @@ _RECEIPT_FIELDS = {
 
 def canonical_bytes(value: Any) -> bytes:
     """Encode admitted finite JSON exactly as the cloud content hash contract."""
-    return json.dumps(
-        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    return canonical_text(value, ascii=True).encode("utf-8")
 
 
 def checked(function: Callable[[Any], Any], value: Any, *, remote: bool = False) -> Any:

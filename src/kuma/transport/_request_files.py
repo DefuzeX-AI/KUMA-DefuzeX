@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import tempfile
@@ -12,6 +11,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .._file_lock import lock_file, unlock_file
+from .._json_values import canonical_text
 from .._runtime_filesystem import ensure_repo_runtime_directory
 from ..errors import ConfigurationError, LimitExceededError, ProviderError
 from ._request_contract import MAX_PUBLIC_REPORT_BYTES, MAX_RECORDS
@@ -45,13 +46,13 @@ def locked_ledger(root: Path, directory: Path, *, create: bool) -> Iterator[None
             validate_existing_ledger(root, directory)
         handle = _open_lock(root, root / ".kuma" / "requests.lock")
         try:
-            _lock(handle)
+            lock_file(handle, blocking=True)
             if create:
                 ensure_ledger_directory(root, directory)
             yield
         finally:
             with suppress(OSError):
-                _unlock(handle)
+                unlock_file(handle)
             with suppress(OSError):
                 handle.close()
 
@@ -199,16 +200,7 @@ def atomic_write(
 def save_public_report(root: Path, run_id: str, value: Mapping[str, Any]) -> str:
     """Serialize and atomically save one bounded normalized public report."""
     try:
-        encoded = (
-            json.dumps(
-                value,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
-            + b"\n"
-        )
+        encoded = canonical_text(value, ascii=False).encode("utf-8") + b"\n"
     except (TypeError, ValueError):
         raise ProviderError(
             "Public report is invalid", code="invalid_response"
@@ -279,29 +271,3 @@ def _open_lock(root: Path, path: Path) -> BinaryIO:
             "The request ledger lock is unavailable",
             code="operation_state_unavailable",
         ) from None
-
-
-def _lock(handle: BinaryIO) -> None:
-    """Acquire the platform-exclusive lock for one transaction."""
-    handle.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-
-
-def _unlock(handle: BinaryIO) -> None:
-    """Release the platform request-ledger lock."""
-    handle.seek(0)
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

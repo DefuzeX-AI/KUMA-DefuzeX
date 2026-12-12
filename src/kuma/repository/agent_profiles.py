@@ -7,11 +7,11 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from .._json_values import FrozenMap, detach_json
 from ..errors import ValidationError
 from .json_schema import validate_schema, validate_structured_input
 
@@ -93,7 +93,7 @@ class AgentProfileSpec:
     def __post_init__(self) -> None:
         """Freeze parsed Agent Profile metadata and canonicalize source paths."""
         object.__setattr__(self, "path", self.path.resolve())
-        object.__setattr__(self, "sections", MappingProxyType(dict(self.sections)))
+        object.__setattr__(self, "sections", FrozenMap(self.sections))
         if self.input_schema is not None:
             object.__setattr__(self, "input_schema", _freeze_mapping(self.input_schema))
         if self.input_schema_path is not None:
@@ -114,9 +114,7 @@ def _freeze_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
     def freeze(item: Any) -> Any:
         """Return an immutable copy of one parsed Agent Profile value."""
         if isinstance(item, Mapping):
-            return MappingProxyType(
-                {str(key): freeze(child) for key, child in item.items()}
-            )
+            return FrozenMap({str(key): freeze(child) for key, child in item.items()})
         if isinstance(item, (list, tuple)):
             return tuple(freeze(child) for child in item)
         return item
@@ -236,8 +234,8 @@ def _load_schema_file(path: Path) -> Mapping[str, Any]:
             code="schema_invalid",
         )
     try:
-        schema = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        schema = detach_json(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValidationError(
             "Input schema file is unreadable or invalid JSON", code="schema_invalid"
         ) from exc

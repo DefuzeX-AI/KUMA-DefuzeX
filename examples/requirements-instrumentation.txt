@@ -10,6 +10,6 @@ openinference-instrumentation==0.1.65
 openinference-semantic-conventions==0.1.38
 opentelemetry-api==1.44.0
 opentelemetry-sdk==1.44.0
-anthropic>=0.51.0,<1
+anthropic>=0.51.0,<3
 opentelemetry-instrumentation-genai-anthropic==1.3b0
 opentelemetry-util-genai==1.3b0

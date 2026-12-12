@@ -121,7 +121,9 @@ def ensure_repo_runtime_directory(repo_path: Path) -> Path:
         created_runtime_directory = _create_repo_runtime_directory(runtime_directory)
 
         gitignore = root / ".gitignore"
-        existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+        # Decode bytes directly: read_text() would translate CRLF to LF, so the
+        # rewrite below would silently convert a Windows .gitignore to LF.
+        existing = gitignore.read_bytes().decode("utf-8") if gitignore.exists() else ""
         normalized_rules = {line.strip() for line in existing.splitlines()}
         if ".kuma/" in normalized_rules or "/.kuma/" in normalized_rules:
             return runtime_directory

@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .._json_values import canonical_text
 from ..errors import ConfigurationError, ValidationError
 from ..evidence.tracking._log_paths import (
     _verify_open_descriptor,
@@ -179,13 +180,7 @@ def save_case_artifact(
         and unlinks the temporary name. No directories or runtime state are created.
     """
     validated = validate_artifact(data)
-    encoded = json.dumps(
-        validated,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    encoded = canonical_text(validated, ascii=False).encode("utf-8")
     destination = _path(root, supplied, root)
     failed = False
     try:

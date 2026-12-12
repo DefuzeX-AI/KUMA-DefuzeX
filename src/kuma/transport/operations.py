@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .._json_values import is_finite_number
+from .._json_values import canonical_text, is_finite_number
 from ..config import (
     DEFAULT_OPERATION_WAIT_TIMEOUT,
     validate_operation_wait_timeout,
@@ -54,13 +54,7 @@ def request_identity(payload: Mapping[str, Any], *, base_url: str) -> str:
     """Return a non-reversible identity without persisting request content."""
 
     try:
-        serialized = json.dumps(
-            payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        serialized = canonical_text(payload, ascii=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ProviderError(
             "The operation request could not be identified",

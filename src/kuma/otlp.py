@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
 import socket
 import threading
@@ -11,6 +12,7 @@ import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 from typing import Any
 
 from .errors import ConfigurationError
@@ -20,6 +22,9 @@ from .evidence.trace_mapping import SpanMappingError
 
 _REQUEST_TIMEOUT = 2
 _MAX_BATCH_SPANS = 1000
+# Concurrent connections served at once; extra connections are closed at once
+# so idle or slow local clients cannot stall the real exporter.
+_MAX_CONNECTIONS = 16
 
 
 class _IngestError(Exception):
@@ -63,8 +68,47 @@ class _DeadlineSocket(socket.socket):
         return super().recv_into(buffer, nbytes, flags)
 
 
-class _ReceiverServer(HTTPServer):
-    """Serve requests serially with bounded reads and no request-body diagnostics."""
+class _ReceiverServer(ThreadingMixIn, HTTPServer):
+    """Serve a bounded number of connections with deadlines and no diagnostics.
+
+    Each connection gets its own thread (at most ``_MAX_CONNECTIONS``), so a
+    local client that opens idle connections cannot block the accept loop.
+    Ingestion itself stays serialized by the receiver's lock.
+    """
+
+    daemon_threads = True
+    # SO_REUSEADDR on Windows lets another process bind the same port and
+    # receive the bearer header; bind exclusively there instead.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def server_bind(self) -> None:
+        """Bind exclusively on Windows before the standard bind."""
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """Refuse connections beyond the concurrency cap instead of queuing them."""
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        """Release the connection slot when the per-connection thread ends."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def get_request(self) -> Any:
         """Set a read deadline before the HTTP parser reads headers or the body."""
@@ -111,6 +155,14 @@ class _Handler(BaseHTTPRequestHandler):
                     "trace_export_failed", association=association
                 )
             self.send_error(400)
+        except Exception:
+            # An unexpected mapping failure must still be visible as a capture
+            # loss instead of silently dropping the batch.
+            if association is not None:
+                receiver.capture.record_failure(
+                    "trace_export_failed", association=association
+                )
+            self.send_error(500)
 
 
 class OtlpTraceReceiver:
@@ -185,7 +237,14 @@ class OtlpTraceReceiver:
         with self._gate:
             if self._server is not None:
                 raise ConfigurationError("OTLP receiver is already running")
-            server = _ReceiverServer(("127.0.0.1", self._port), _Handler)
+            try:
+                server = _ReceiverServer(("127.0.0.1", self._port), _Handler)
+            except OSError:
+                raise ConfigurationError(
+                    f"OTLP receiver could not listen on 127.0.0.1:{self._port}; "
+                    "choose another port or 0 for a free one",
+                    code="otlp_port_unavailable",
+                ) from None
             server.receiver = self
             thread = threading.Thread(
                 target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True

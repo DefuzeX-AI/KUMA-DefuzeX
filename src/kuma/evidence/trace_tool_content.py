@@ -6,6 +6,7 @@ import json
 from contextlib import suppress
 from typing import Any
 
+from .._json_values import canonical_text
 from ..repository.privacy import redact_sensitive_json, scan_sensitive_json
 from ..repository.tool_capabilities import _plain_json
 from .runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES
@@ -74,13 +75,7 @@ def normalize_tool_content(
             with suppress(json.JSONDecodeError):
                 value = json.loads(value, object_pairs_hook=_unique_object)
         plain = _plain_json(value)
-        encoded = json.dumps(
-            plain,
-            ensure_ascii=True,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        encoded = canonical_text(plain, ascii=True).encode("utf-8")
         if len(encoded) > RUNTIME_AGENT_OUTPUT_MAX_BYTES:
             return None, "size_limit"
         changed = False
@@ -89,15 +84,7 @@ def normalize_tool_content(
         if redact and _redact_sensitive:
             plain, changed = redact_sensitive_json(plain)
             if (
-                len(
-                    json.dumps(
-                        plain,
-                        ensure_ascii=True,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        allow_nan=False,
-                    ).encode("utf-8")
-                )
+                len(canonical_text(plain, ascii=True).encode("utf-8"))
                 > RUNTIME_AGENT_OUTPUT_MAX_BYTES
             ):
                 return None, "size_limit"

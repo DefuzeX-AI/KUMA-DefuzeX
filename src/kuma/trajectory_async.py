@@ -190,6 +190,9 @@ def wait_for_review(
                 request_id=request_id,
                 support_code=support_code,
             )
+            # Mark a server-side terminal failure (as opposed to a transport
+            # error) so the review facade can explain how to start over.
+            failure._operation_failed = True
             raise failure
         remaining = deadline - time.monotonic()
         if remaining > 0:

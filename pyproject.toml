@@ -50,7 +50,7 @@ capture-genai-openai = [
     "opentelemetry-sdk>=1.43,<2",
 ]
 capture-genai-anthropic = [
-    "anthropic>=0.51.0,<1",
+    "anthropic>=0.51.0,<3",
     "opentelemetry-instrumentation-genai-anthropic==1.3b0",
     "opentelemetry-util-genai==1.3b0",
     "opentelemetry-sdk>=1.43,<2",

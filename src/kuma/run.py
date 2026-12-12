@@ -7,10 +7,9 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Literal
 
-from ._json_values import detach_json
+from ._json_values import FrozenMap, detach_json
 from .contracts import (
     CaptureStatus,
     Case,
@@ -452,7 +451,7 @@ class Run:
         if not isinstance(official, Mapping):
             return None
         executed = official.get("executed_strategy_group")
-        return None if executed is None else MappingProxyType(dict(executed))
+        return None if executed is None else FrozenMap(executed)
 
     @property
     def runtime_warnings(self) -> tuple[str, ...]:

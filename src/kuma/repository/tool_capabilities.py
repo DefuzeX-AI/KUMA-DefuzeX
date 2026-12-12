@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from .._json_values import FrozenMap
 from ..errors import SensitiveDataError, ValidationError
 from .json_schema import validate_schema
 from .privacy import (
@@ -185,7 +186,7 @@ def _plain_json(value: Any, *, depth: int = 0) -> Any:
         return {
             key: _plain_json(child, depth=depth + 1) for key, child in value.items()
         }
-    if isinstance(value, MappingProxyType):
+    if isinstance(value, (MappingProxyType, FrozenMap)):
         return _plain_json(dict(value), depth=depth)
     raise ValidationError(
         "Tool capabilities must contain plain JSON values only",
@@ -314,7 +315,7 @@ def _tool(value: Any) -> ToolCapability:
     return ToolCapability(
         name=name,
         version=version,
-        input_schema=MappingProxyType(schema),
+        input_schema=FrozenMap(schema),
         read_only=raw["read_only"],
         side_effects=side_effects,
         resource_scopes=_resource_scopes(raw["resource_scopes"]),

@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .._json_values import detach_json
 from ..errors import SensitiveDataError, ValidationError
 from .privacy import enforce_sensitive_policy, scan_sensitive_path
 from .tool_capabilities import (
@@ -40,8 +41,8 @@ def _read_json_file(path: str | os.PathLike[str]) -> tuple[Path, Any]:
             code="tool_capabilities_invalid",
         )
     try:
-        return source, json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+        return source, detach_json(json.loads(raw.decode("utf-8")))
+    except (ValueError, RecursionError) as exc:
         raise ValidationError(
             "Tool capability file must contain valid UTF-8 JSON",
             code="tool_capabilities_invalid",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import re
@@ -159,7 +158,7 @@ def _decode(raw: bytes, status: int) -> Mapping[str, Any]:
         value = detach_json(json.loads(raw.decode("utf-8")))
     except (
         UnicodeDecodeError,
-        json.JSONDecodeError,
+        ValueError,
         RecursionError,
         JsonStructureError,
     ) as exc:
@@ -208,8 +207,22 @@ def _read_response(response: Any, status: int) -> Mapping[str, Any]:
     """
     request_id = header_request_id(getattr(response, "headers", None))
     raw = None
-    with contextlib.suppress(HTTPException):
+    timed_out = False
+    try:
         raw = response.read(_MAX_RESPONSE_BYTES + 1)
+    except TimeoutError:
+        timed_out = True
+    except (HTTPException, OSError):
+        # Connection resets and TLS failures while reading the body are network
+        # failures too; urllib only wraps OSError as URLError while sending.
+        pass
+    if timed_out:
+        raise KumaTimeoutError(
+            "The KUMA request timed out.",
+            code="network_timeout",
+            retryable=True,
+            request_id=request_id,
+        )
     if raw is None:
         raise ServiceError(
             "The KUMA service could not be reached.",
@@ -345,11 +358,15 @@ def _wire_transport(
         return result
     except HTTPError as exc:
         request_id = header_request_id(exc.headers)
+        hint = header_retry_after(exc.headers) if exc.code in {429, 503} else None
         try:
             try:
                 payload = _read_response(exc, exc.code)
             except _RemoteError as nested:
                 payload = nested.payload
+            except KumaError as failure:
+                failure._retry_after_seconds = hint
+                raise
         finally:
             exc.close()
         raise _RemoteError(
@@ -357,7 +374,7 @@ def _wire_transport(
             payload,
             request_id=request_id,
             support_code=header_support_code(exc.headers),
-            retry_after=header_retry_after(exc.headers),
+            retry_after=hint,
         ) from None
     except TimeoutError as exc:
         raise KumaTimeoutError(
@@ -1020,9 +1037,11 @@ def _mapped_remote_error(error: _RemoteError) -> KumaError:
         raise
     error_type = _ERROR_CLASSES.get(code) or _STATUS_CLASSES.get(error.status)
     if error_type is None:
+        # An undecodable or truncated body on a 2xx status is a service fault,
+        # not evidence that the caller's request was invalid.
         error_type = (
             ValidationError
-            if error.status < 500 or code in _VALIDATION_CODES
+            if 400 <= error.status < 500 or code in _VALIDATION_CODES
             else ServiceError
         )
     return error_type(
@@ -1425,8 +1444,8 @@ class BackendClient:
             At most ``max_retries + 1`` attempts occur. Every retry uses identical
             method, URL, headers, body, and idempotency key. ``ServiceBusyError``
             is returned immediately to avoid amplifying server load.
-            Retryable HTTP 503 ``api_key_service_unavailable`` honors one valid
-            Retry-After delay (1..60 seconds), clipped to the original deadline.
+            Retryable HTTP 429 and 503 responses honor one valid Retry-After
+            delay (1..60 seconds), clipped to the original deadline.
             Exhausted attempts retain only that numeric hint for GET polling;
             unrelated failures keep their existing retry policy.
 
@@ -1470,14 +1489,13 @@ class BackendClient:
                 return validated_response(wire_response, expected_status)
             except _RemoteError as exc:
                 error = _mapped_remote_error(exc)
-                if (
-                    exc.status == 503
-                    and error.code == "api_key_service_unavailable"
-                    and error.retryable
-                ):
+                if exc.status in {429, 503} and error.retryable:
+                    # Honor the server's bounded hint for any retryable rate
+                    # limit or unavailability, not only the auth service.
                     retry_after = exc.retry_after
             except KumaError as exc:
                 error = exc
+                retry_after = getattr(exc, "_retry_after_seconds", None)
             if method == "POST" and path in {
                 "/sdk/judge/",
                 "/sdk/v2/judge/",

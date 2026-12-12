@@ -42,6 +42,9 @@ from ._official_evidence_upload import evidence_upload as _evidence_upload
 from ._official_evidence_upload import judge_upload_config as _judge_config
 from ._official_judgment import normalize_official_judgment as _normalize_judgment
 from ._official_wire import (
+    client_credential_identity as _client_credential_identity,
+)
+from ._official_wire import (
     plain_json,
     required_text,
 )
@@ -73,14 +76,6 @@ class _JudgeUpload:
     log_parts: tuple[UploadPart, ...]
     idempotency_key: str
     local_case_id: str | None = None
-
-
-def _client_credential_identity(client: Any) -> str:
-    """Return the real key digest or a stable identity for controlled test clients."""
-    value = getattr(client, "credential_identity", None)
-    if isinstance(value, str) and len(value) == 64:
-        return value
-    return hashlib.sha256(b"kuma-controlled-provider-client").hexdigest()
 
 
 def _judge_request_sha256(
@@ -316,6 +311,44 @@ def _batch_item(upload: _JudgeUpload) -> tuple[dict[str, Any], list[UploadPart]]
         parts.append(upload.case_part)
     parts.extend(upload.log_parts)
     return item, parts
+
+
+def _isolated_batch_result(upload: _JudgeUpload, raw: Any) -> JudgeBatchResult:
+    """Keep one malformed but correlated item from discarding the whole batch.
+
+    An item whose ``client_item_id`` matches is reported as its own
+    ``invalid_response`` error, so the other (already judged) items survive.
+    An uncorrelated item means the response order cannot be trusted, which
+    remains a batch-level failure.
+    """
+    try:
+        return _batch_result(upload, raw)
+    except ProviderError as exc:
+        if not (
+            isinstance(raw, Mapping) and raw.get("client_item_id") == upload.run_id
+        ):
+            raise
+        return JudgeBatchResult(
+            upload.run_id,
+            upload.run_id,
+            error=ProviderError(
+                "The Backend returned an invalid Judge batch item",
+                code=exc.code or "invalid_response",
+            ),
+        )
+
+
+def _batch_idempotency_key(uploads: Sequence[_JudgeUpload]) -> str:
+    """Derive the batch key from the per-item keys of this provider.
+
+    Retrying the same contexts through the same provider reuses every item key,
+    so the batch key must be stable too; otherwise a retry after a lost response
+    is a brand-new (and separately charged) batch.
+    """
+    digest = hashlib.sha256(
+        "\n".join(upload.idempotency_key for upload in uploads).encode("utf-8")
+    ).hexdigest()
+    return f"sdk-v4-judgebatch-{digest}"
 
 
 def _batch_result(upload: _JudgeUpload, raw: Any) -> JudgeBatchResult:
@@ -936,7 +969,9 @@ class OfficialJudgeProvider:
             reports; ordering is stable.
 
         Side Effects:
-            Performs public config GET and one idempotent multipart POST. Unlike
+            Performs public config GET and one idempotent multipart POST whose key
+            is derived from the per-item keys, so retrying the same contexts on
+            the same provider replays rather than re-judges. Unlike
             single Judge, batch remains synchronous v1 and stores no operation ID.
         """
 
@@ -975,7 +1010,7 @@ class OfficialJudgeProvider:
             "/sdk/judge/batch/",
             {"batch": json.dumps({"items": items}, separators=(",", ":"))},
             parts,
-            idempotency_key=new_idempotency_key("judgebatch"),
+            idempotency_key=_batch_idempotency_key(uploads),
         )
         raw_results = response.get("results")
         if not isinstance(raw_results, list) or len(raw_results) != len(uploads):
@@ -983,7 +1018,7 @@ class OfficialJudgeProvider:
                 "The Backend returned an invalid Judge batch", code="invalid_response"
             )
         return tuple(
-            _batch_result(upload, raw)
+            _isolated_batch_result(upload, raw)
             for upload, raw in zip(uploads, raw_results, strict=True)
         )
 

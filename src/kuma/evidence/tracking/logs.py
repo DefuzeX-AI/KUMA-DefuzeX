@@ -369,13 +369,14 @@ class LogTracker:
             handle, frozen = open_verified_log(self.root, path)
             with handle:
                 size = frozen.st_size
-                prefix_hash = hashlib.sha256(handle.read(min(size, 4096))).hexdigest()
+                prefix = handle.read(min(size, 4096))
+                prefix_hash = hashlib.sha256(prefix).hexdigest()
                 segment_no, start = self._segment_position(
                     canonical,
                     device=frozen.st_dev,
                     inode=frozen.st_ino,
                     size=size,
-                    prefix_hash=prefix_hash,
+                    prefix=prefix,
                 )
                 end = min(size, start + capture_bytes)
                 handle.seek(start)
@@ -429,15 +430,21 @@ class LogTracker:
         device: int,
         inode: int,
         size: int,
-        prefix_hash: str,
+        prefix: bytes,
     ) -> tuple[int, int]:
-        """Determine offsets while detecting truncation or file replacement."""
+        """Determine offsets while detecting truncation or file replacement.
+
+        The stored digest covers the first ``min(last_size, 4096)`` bytes seen at
+        the previous capture. The same byte range is compared now, whether the
+        file shrank or grew, so an in-place rewrite that ends up longer than the
+        old file starts a new segment instead of resuming mid-content.
+        """
         previous = self._states.get(canonical)
         if previous is None:
             return 0, 0
-        rotated = (previous.device, previous.inode) != (device, inode) or (
-            size <= previous.last_size and prefix_hash != previous.prefix_sha256
-        )
+        compared = prefix[: min(previous.last_size, 4096)]
+        rewritten = hashlib.sha256(compared).hexdigest() != previous.prefix_sha256
+        rotated = (previous.device, previous.inode) != (device, inode) or rewritten
         if rotated or size < previous.offset:
             return previous.segment_no + 1, 0
         return previous.segment_no, previous.offset

@@ -9,6 +9,8 @@ from jsonschema import SchemaError as JsonSchemaSchemaError
 from jsonschema import ValidationError as JsonSchemaValidationError
 from jsonschema.validators import validator_for
 
+# jsonschema only treats dict/list as object/array, so frozen schemas are thawed.
+from .._json_values import plain_json
 from ..errors import ValidationError
 
 
@@ -50,6 +52,7 @@ def validate_schema(schema: Mapping[str, Any]) -> None:
     Side Effects:
         None; validators cannot retrieve files or network resources.
     """
+    schema = plain_json(schema)
     _reject_external_schema_references(schema)
     if "$schema" in schema and not isinstance(schema["$schema"], str):
         raise ValidationError(
@@ -84,9 +87,10 @@ def validate_structured_input(payload: Any, schema: Mapping[str, Any]) -> None:
     Side Effects:
         None.
     """
+    schema = plain_json(schema)
     validator = validator_for(schema)
     try:
-        validator(schema).validate(payload)
+        validator(schema).validate(plain_json(payload))
     except JsonSchemaValidationError as exc:
         raise ValidationError(
             "Structured input does not satisfy the accepted JSON Schema",

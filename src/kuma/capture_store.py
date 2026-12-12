@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .errors import ConfigurationError, ValidationError
+from ._json_values import canonical_text
+from .errors import ConfigurationError, KumaError, ValidationError
 from .evidence.tracking._log_paths import open_verified_log
 from .repository._case_file_directory import pinned_case_directory
 from .repository.case_artifact_io import _publish, _unique_object
@@ -56,9 +57,7 @@ def capture_id(value: Any) -> str:
 
 def encoded(value: Any) -> bytes:
     """Encode already validated finite JSON consistently without changing integer precision."""
-    return json.dumps(
-        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    return canonical_text(value, ascii=True).encode("utf-8")
 
 
 def validate_capture(value: Any, *, redact_sensitive: bool | None = None) -> dict:
@@ -253,8 +252,10 @@ def list_captures(
         List of metadata dicts sorted by file modification time then name, newest first.
         Each has capture_id, execution_status, capture_status, span_count, operation_counts
         and reasons. Counts describe retained observations, not inferred Agent activity.
+        A file that cannot be loaded is listed with capture_status "unreadable",
+        None counts, reasons ["capture_unreadable"] and its stable error_code.
     Raises:
-        ValidationError: Invalid limit or invalid stored capture content.
+        ValidationError: Invalid limit.
         ConfigurationError: Absent/unreadable/unsafe store or file; no fake complete entry.
     Side Effects:
         Bounded no-follow local file reads with handles closed on completion/failure.
@@ -274,12 +275,28 @@ def list_captures(
         raise ConfigurationError("Capture summaries are unavailable") from None
     result = []
     for path in paths[:limit]:
-        document, _ = load_capture(
-            path.stem,
-            repo_path=repo_path,
-            storage_path=storage_path,
-            redact_sensitive=redact_sensitive,
-        )
+        try:
+            document, _ = load_capture(
+                path.stem,
+                repo_path=repo_path,
+                storage_path=storage_path,
+                redact_sensitive=redact_sensitive,
+            )
+        except KumaError as exc:
+            # One truncated, foreign-schema or policy-rejected file must not
+            # hide every other capture ID from the listing.
+            result.append(
+                {
+                    "capture_id": path.stem,
+                    "execution_status": None,
+                    "capture_status": "unreadable",
+                    "span_count": None,
+                    "operation_counts": None,
+                    "reasons": ["capture_unreadable"],
+                    "error_code": exc.code,
+                }
+            )
+            continue
         observation = document["observation"]
         result.append(
             {

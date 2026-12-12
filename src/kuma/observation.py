@@ -81,6 +81,7 @@ class ObservationSession:
                 Local preservation warns; it never grants upload or paid-Judge consent.
         """
         self._redact_sensitive = capture_content_mode(redact_sensitive)
+        self._duplicate_scopes: frozenset[str] = frozenset()
         validate_hook(mask_spans)
         self._mask_spans = mask_spans
         chosen = TraceEvidenceLimits() if limits is None else limits
@@ -104,6 +105,7 @@ class ObservationSession:
         )
         self._lock = threading.RLock()
         self._pending: set[tuple[int, int]] = set()
+        self._anthropic_parents: set[tuple[int, int]] = set()
         self._state = "new"
         self._token = None
         self._started = 0.0
@@ -167,6 +169,7 @@ class ObservationSession:
             if self._pending:
                 self._buffer.loss("trace_span_outside_window", count=len(self._pending))
                 self._pending.clear()
+                self._anthropic_parents.clear()
             try:
                 result = self._buffer.finish(self._metadata)
             except Exception:
@@ -210,6 +213,10 @@ class ObservationSession:
         except Exception:
             failed = True
             self._state = "failed"
+        except BaseException:
+            # Ctrl-C / SystemExit from the mask callback: stop, publish nothing.
+            self._state = "failed"
+            raise
         finally:
             document = None
         if failed and exc_type is None:
@@ -300,6 +307,9 @@ class ObservationSession:
         except Exception:
             self._state = "failed"
             failed = True
+        except BaseException:
+            self._state = "failed"
+            raise
         finally:
             document = None
         if failed and exc_type is None:
@@ -309,8 +319,21 @@ class ObservationSession:
         return False
 
     def _start(self, span: Any) -> None:
-        """Bound actual span registrations; unmatched/late spans are never reassigned."""
+        """Bound actual span registrations; unmatched/late spans are never reassigned.
+
+        Spans from ``self._duplicate_scopes`` (a client's built-in tracing that
+        repeats an owned hook's span) are skipped only under a live owned parent.
+        """
+        scope = getattr(getattr(span, "instrumentation_scope", None), "name", None)
         with self._lock:
+            if scope in self._duplicate_scopes:
+                parent = getattr(span, "parent", None)
+                parent_key = (
+                    getattr(parent, "trace_id", None),
+                    getattr(parent, "span_id", None),
+                )
+                if parent_key in self._anthropic_parents:
+                    return
             if self._state != "active":
                 return
             if CAPTURE_BLOCKED.get():
@@ -323,6 +346,11 @@ class ObservationSession:
                 self._buffer.loss("trace_span_limit", count=1)
             else:
                 self._pending.add(key)
+                if (
+                    self._duplicate_scopes
+                    and scope == "opentelemetry.instrumentation.genai.anthropic"
+                ):
+                    self._anthropic_parents.add(key)
 
     def _block(self) -> None:
         """Record explicit exclusion without inventing an unobserved span count."""
@@ -336,6 +364,7 @@ class ObservationSession:
             key = span_key(span)
             if self._state == "active" and key in self._pending:
                 self._pending.remove(key)
+                self._anthropic_parents.discard(key)
                 observed_before = self._buffer.observed
                 try:
                     self._buffer.add(span)

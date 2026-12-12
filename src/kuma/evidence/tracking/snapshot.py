@@ -232,10 +232,38 @@ class Snapshotter:
             errors.append("text_size_limit")
         return Snapshot(
             root=self.root,
-            entries=entries,
-            errors=tuple(errors),
+            entries={
+                self._relative(key): replace(entry, path=self._relative(key))
+                for key, entry in entries.items()
+            },
+            errors=tuple(self._relative_reason(error) for error in errors),
             complete=not errors and not truncated,
         )
+
+    def _relative(self, canonical: str) -> str:
+        """Project an internal absolute canonical path to the documented
+        repository-relative POSIX form, so host paths (home directory, user
+        name, project location) never reach file evidence or reasons."""
+        return Path(canonical).relative_to(self.root).as_posix()
+
+    def _relative_reason(self, reason: str) -> str:
+        """Rewrite ``code:/abs/path`` reasons to ``code:relative/path``.
+
+        A path that cannot be expressed under the root, or that the sensitive
+        path scanner rejects (for example ``.env``), keeps only its code.
+        """
+        code, separator, value = reason.partition(":")
+        if not separator:
+            return reason
+        try:
+            relative = self._relative(value)
+        except ValueError:
+            return code
+        from ...repository.privacy import scan_sensitive_path
+
+        if scan_sensitive_path(relative, location="file_path"):
+            return code
+        return f"{code}:{relative}"
 
     def _scan_directory(
         self, directory: Path, remaining: int, *, expected: SnapshotEntry | None = None
@@ -341,7 +369,14 @@ class Snapshotter:
             for root in self.excluded_roots
         ):
             return True
-        return path != self.root and path.name.casefold() in _EXCLUDED_DIRECTORY_NAMES
+        if path == self.root or path.name.casefold() not in _EXCLUDED_DIRECTORY_NAMES:
+            return False
+        # The name list covers generated directories only; a regular file or
+        # link that happens to be called ``build`` or ``dist`` is still observed.
+        try:
+            return stat.S_ISDIR(path.lstat().st_mode)
+        except OSError:
+            return False
 
     def _capture_entry(self, path: Path) -> tuple[SnapshotEntry | None, str | None]:
         """Classify one entry without following links or leaving the repository device."""

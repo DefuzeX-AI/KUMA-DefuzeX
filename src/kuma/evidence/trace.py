@@ -1047,12 +1047,12 @@ class TraceEvidenceCapture:
             dropped_logs = bucket.dropped_logs
             dropped_log_fields = bucket.dropped_log_fields
             log_reasons = tuple(sorted(bucket.log_reasons))
-        spans, topology_dropped = _topology_closed(spans)
-        if topology_dropped:
+        spans, orphaned = _topology_closed(spans)
+        if orphaned:
+            # Orphans are retained, so they are not counted as dropped spans.
             reason_set = set(reasons)
             reason_set.add("trace_topology_partial")
             reasons = tuple(sorted(reason_set))
-            dropped = min(dropped + topology_dropped, _MAX_DROPPED_COUNT)
             truncated = True
         return _TraceSnapshot(
             sequence=sequence,
@@ -1226,19 +1226,28 @@ def _is_boundary_span(span: Mapping[str, Any]) -> bool:
 def _topology_closed(
     spans: list[Mapping[str, Any]],
 ) -> tuple[list[Mapping[str, Any]], int]:
-    """Return whether retained parents are present whenever they were observed."""
+    """Keep every retained span and count those whose parent is not retained.
+
+    A parent can be missing because it started before the capture window (an
+    application, request or test span wrapping the Agent call, or a propagated
+    remote parent) or because sampling removed it. Dropping such children would
+    discard the whole captured subtree, so they are kept as partial roots. The
+    caller marks the trace ``trace_topology_partial``, which the trace contract
+    requires whenever a recorded parent is absent.
+
+    Returns:
+        The spans unchanged in order, and the number of spans whose recorded
+        parent is not among them.
+    """
     retained = list(spans)
-    while True:
-        identities = {(span["trace_id"], span["span_id"]) for span in retained}
-        closed = [
-            span
-            for span in retained
-            if span["parent_span_id"] is None
-            or (span["trace_id"], span["parent_span_id"]) in identities
-        ]
-        if len(closed) == len(retained):
-            return closed, len(spans) - len(closed)
-        retained = closed
+    identities = {(span["trace_id"], span["span_id"]) for span in retained}
+    orphans = sum(
+        1
+        for span in retained
+        if span["parent_span_id"] is not None
+        and (span["trace_id"], span["parent_span_id"]) not in identities
+    )
+    return retained, orphans
 
 
 def _capture_summary(

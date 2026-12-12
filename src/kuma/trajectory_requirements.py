@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping
 from typing import Any
 
+from ._json_values import canonical_text
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_privacy import LOCAL_WARNING, privacy_operation
@@ -196,13 +196,7 @@ def validate_requirements(
 
 def _bytes(value: dict) -> bytes:
     """Encode a finite requirements graph with stable cross-process fingerprint semantics."""
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    return canonical_text(value, ascii=False).encode("utf-8")
 
 
 @privacy_operation(LOCAL_WARNING)

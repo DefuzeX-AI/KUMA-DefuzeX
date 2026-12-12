@@ -36,6 +36,10 @@ FIELDS = {
 }
 
 
+class MissingSecret(ConfigurationError):
+    """The vault was readable and confirmed the exact entry was absent."""
+
+
 def unavailable() -> ConfigurationError:
     """Hide OS paths, vault exceptions and secret material behind a fixed error."""
     return ConfigurationError(
@@ -268,6 +272,10 @@ class LoginStore:
         """Read one exact grant's proof/key, never scan or expose existing vault entries."""
         try:
             raw = vault().get_password(SERVICE, grant_id(grant))
+            if raw is None:
+                raise MissingSecret(
+                    "Login key is missing", code="login_storage_unavailable"
+                )
             if not isinstance(raw, str) or len(raw) > 4096:
                 raise ValueError
             from .repository.case_artifact_io import _unique_object
@@ -285,6 +293,8 @@ class LoginStore:
 
                 validate_api_key(value["api_key"])
             return value
+        except MissingSecret:
+            raise
         except Exception:
             raise unavailable() from None
 
@@ -301,7 +311,10 @@ class LoginStore:
     def remove_secret(self, grant: str) -> None:
         """Delete only the selected owned vault entry, never unrelated credentials."""
         try:
-            vault().delete_password(SERVICE, grant_id(grant))
+            backend = vault()
+            name = grant_id(grant)
+            if backend.get_password(SERVICE, name) is not None:
+                backend.delete_password(SERVICE, name)
         except Exception:
             raise unavailable() from None
 

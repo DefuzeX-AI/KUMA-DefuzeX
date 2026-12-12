@@ -186,6 +186,16 @@ uploaded file components. Unknown files outside a completed scan are never
 guessed. Counts are strict integers between 0 and 999,999,999, or `null` where
 specified below; booleans are invalid.
 
+The configured scope never includes directories with these generated-output
+names, at any depth (case-insensitive): `.cache`, `.kuma`, `.mypy_cache`,
+`.next`, `.pytest_cache`, `.ruff_cache`, `.tox`, `.venv`, `__pycache__`,
+`build`, `coverage`, `dist`, `node_modules`, `target` and `venv`. Changes inside
+them are not observed, so `complete` says nothing about them; a regular file
+with one of these names is still observed. A file change counts only when its
+kind, mode, size or content digest changed: a timestamp-only change such as
+`touch` is not a change, and a directory is never reported just because one of
+its children was added or removed.
+
 | Status | Meaning and counts |
 | --- | --- |
 | `complete` | Capture completed within the configured scope; zero omitted facts and no reasons. This does not assert that the entire host was scanned. |

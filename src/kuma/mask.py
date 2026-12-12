@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._json_values import freeze_json
+from ._json_values import canonical_text, freeze_json
 from .capture_attributes import body_key, body_value, ordinary_value, valid_key
 from .errors import ConfigurationError, ValidationError
 from .evidence.trace_semantics import semantic_key
@@ -434,13 +434,7 @@ def _apply_result(document: dict, result: MaskSpansResult, limits: Any) -> dict:
     from .trajectory_privacy import local_observation
 
     local_observation(output, redact_sensitive=False)
-    encoded = json.dumps(
-        output,
-        ensure_ascii=True,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode()
+    encoded = canonical_text(output, ascii=True).encode()
     if len(encoded) > limits.max_total_bytes:
         raise ValueError("masked observation exceeds configured limit")
     return output
@@ -452,6 +446,9 @@ def run_mask_spans(document: dict, hook: MaskSpansHook | None, limits: Any) -> d
     No files, network or state publication occur here. Any callback/validation
     error becomes a fixed exception outside the handler without a private chain.
     The lifecycle owner clears originals and preserves any earlier Agent error.
+    KeyboardInterrupt and SystemExit always propagate (after originals are
+    cleared): the user asked the process to stop. An earlier Agent exception
+    stays reachable as the interrupt's ``__context__``.
     """
     if hook is None:
         return document
@@ -465,10 +462,13 @@ def run_mask_spans(document: dict, hook: MaskSpansHook | None, limits: Any) -> d
         if result is None:
             return document
         return _apply_result(document, result, limits)
+    except (KeyboardInterrupt, SystemExit):
+        document = params = result = None
+        raise
     except BaseException:
-        # A user callback cannot replace an already-existing Agent exception,
-        # including by raising an interrupt. Never retain originals in this
-        # sanitized exception's locals after failed finalization.
+        # A user callback cannot replace an already-existing Agent exception.
+        # Never retain originals in this sanitized exception's locals after
+        # failed finalization.
         document = params = result = None
     raise ConfigurationError(
         "Capture masking failed; no finalized content is available"

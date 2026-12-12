@@ -13,7 +13,13 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from .errors import AuthenticationError, KumaError, ProviderError, ValidationError
+from .errors import (
+    AuthenticationError,
+    KumaError,
+    PermissionDeniedError,
+    ProviderError,
+    ValidationError,
+)
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_async import _AsyncReviews, operation_id
 from .trajectory_capture import prepare_submission
@@ -140,6 +146,36 @@ def _remote_safe(value: Any, *, redact_sensitive: bool = True) -> dict[str, Any]
             "Invalid trajectory workspace response", code="invalid_response"
         )
     return result
+
+
+# Failures that apply to the account rather than one trace; the progress_path
+# variant treats the same codes as terminal (see _experiment_progress).
+_ACCOUNT_FAILURE_CODES = frozenset(
+    {"invalid_api_key", "forbidden", "quota_exhausted", "workspace_storage_exceeded"}
+)
+
+
+def _is_account_failure(error: KumaError) -> bool:
+    """Return whether a review failure applies to every trace, not just one."""
+    return (
+        isinstance(error, (AuthenticationError, PermissionDeniedError))
+        or error.code in _ACCOUNT_FAILURE_CODES
+    )
+
+
+def _check_experiment_budget(trace_id: str, limits: Any) -> None:
+    """Validate an experiment budget once, as the progress_path variant does.
+
+    An invalid budget is the caller's error, not one failure per trace.
+    """
+    if limits is not None and not isinstance(limits, Mapping):
+        raise ValidationError("Invalid trajectory review budget")
+    _review_input(
+        {
+            "trace_id": trace_id,
+            **({"limits": dict(limits)} if limits is not None else {}),
+        }
+    )
 
 
 def _review_input(value: dict[str, Any], *, asynchronous: bool = False) -> None:
@@ -763,8 +799,52 @@ class TrajectoryClient(_AsyncReviews):
             raise ProviderError(
                 "Invalid trajectory dataset response", code="invalid_response"
             )
+        _check_experiment_budget(trace_ids[0], limits)
+        reviews, errors, blocked = self._experiment_reviews(
+            trace_ids,
+            name=name,
+            dataset_id=dataset_id,
+            idempotency_key=idempotency_key,
+            limits=limits,
+            accept_media_omission=accept_media_omission,
+            redact_sensitive=redact_sensitive,
+        )
+        experiment = (
+            self.request(
+                "experiments.create",
+                {
+                    "name": name,
+                    "dataset_id": dataset_id,
+                    "review_ids": [r["id"] for r in reviews],
+                },
+                accept_media_omission=accept_media_omission,
+                redact_sensitive=redact_sensitive,
+            )
+            if reviews and not blocked
+            else None
+        )
+        return {"experiment": experiment, "reviews": reviews, "errors": errors}
+
+    def _experiment_reviews(
+        self,
+        trace_ids: list[str],
+        *,
+        name: str,
+        dataset_id: str,
+        idempotency_key: str,
+        limits: Any,
+        accept_media_omission: bool,
+        redact_sensitive: bool,
+    ) -> tuple[list[Any], list[dict[str, Any]], bool]:
+        """Review each dataset trace; stop sending after an account-wide failure."""
         reviews, errors = [], []
+        account_failure: str | None = None
         for trace_id in trace_ids:
+            if account_failure is not None:
+                # The key, permission or quota failure applies to every
+                # remaining trace; do not keep sending requests that must fail.
+                errors.append({"trace_id": trace_id, "code": account_failure})
+                continue
             child = _experiment_key(
                 name,
                 dataset_id,
@@ -786,18 +866,6 @@ class TrajectoryClient(_AsyncReviews):
                 )
             except KumaError as exc:
                 errors.append({"trace_id": trace_id, "code": exc.code})
-        experiment = (
-            self.request(
-                "experiments.create",
-                {
-                    "name": name,
-                    "dataset_id": dataset_id,
-                    "review_ids": [r["id"] for r in reviews],
-                },
-                accept_media_omission=accept_media_omission,
-                redact_sensitive=redact_sensitive,
-            )
-            if reviews
-            else None
-        )
-        return {"experiment": experiment, "reviews": reviews, "errors": errors}
+                if _is_account_failure(exc):
+                    account_failure = exc.code or "account_unavailable"
+        return reviews, errors, account_failure is not None

@@ -58,47 +58,13 @@ def capture_atif_policy(document, requested: bool | None) -> bool:
     return local_capture_policy(marker, requested)
 
 
-def capture_operation(destination: str, *, collection: bool = False):
-    """Warn for local preservation without conferring network consent or scanning content."""
+def _warning_operation(message: str, should_warn):
+    """Warn once around an outer operation when ``should_warn(kwargs)`` is true.
 
-    def decorate(function):
-        """Keep the public signature while isolating capture-specific defaults."""
-
-        @wraps(function)
-        def invoke(*args, **kwargs):
-            """Validate intent before collection; local readers resolve stored markers."""
-            requested = kwargs.get("redact_sensitive")
-            if collection:
-                capture_content_mode(requested)
-            elif requested is not None:
-                checked_policy(requested)
-            token = None
-            if requested is not True and not _WARNING_ACTIVE.get():
-                warnings.warn(
-                    "Capture content is retained except for user-selected rules and blocked calls. "
-                    + destination
-                    + " Logs and errors remain sanitized; this is not upload consent.",
-                    RawContentWarning,
-                    stacklevel=2,
-                )
-                token = _WARNING_ACTIVE.set(True)
-            try:
-                return function(*args, **kwargs)
-            finally:
-                if token is not None:
-                    _WARNING_ACTIVE.reset(token)
-
-        return invoke
-
-    return decorate
-
-
-def privacy_operation(destination: str):
-    """Warn once around an outer synchronous operation; never propagate permission.
-
-    The context variable suppresses duplicate nested warnings only. Every callee
-    still receives and validates its own explicit policy argument. Reset happens
-    on every return or exception, including warnings promoted to errors.
+    ``should_warn`` also validates the policy argument and runs on every call.
+    The context variable suppresses duplicate nested warnings only; every
+    callee still validates its own policy. Reset happens on every return or
+    exception, including warnings promoted to errors.
     """
 
     def decorate(function):
@@ -106,17 +72,9 @@ def privacy_operation(destination: str):
 
         @wraps(function)
         def invoke(*args, **kwargs):
-            """Validate keyword-only policy and warn before invoking real work."""
-            policy = checked_policy(kwargs.get("redact_sensitive", True))
             token = None
-            if not policy and not _WARNING_ACTIVE.get():
-                warnings.warn(
-                    "Sensitive-data redaction is disabled for this operation. "
-                    + destination
-                    + " Logs and errors remain sanitized; previously redacted data cannot be restored.",
-                    RawContentWarning,
-                    stacklevel=2,
-                )
+            if should_warn(kwargs) and not _WARNING_ACTIVE.get():
+                warnings.warn(message, RawContentWarning, stacklevel=2)
                 token = _WARNING_ACTIVE.set(True)
             try:
                 return function(*args, **kwargs)
@@ -127,6 +85,35 @@ def privacy_operation(destination: str):
         return invoke
 
     return decorate
+
+
+def capture_operation(destination: str, *, collection: bool = False):
+    """Warn for local preservation without conferring network consent or scanning content."""
+
+    def should_warn(kwargs) -> bool:
+        requested = kwargs.get("redact_sensitive")
+        if collection:
+            capture_content_mode(requested)
+        elif requested is not None:
+            checked_policy(requested)
+        return requested is not True
+
+    return _warning_operation(
+        "Capture content is retained except for user-selected rules and blocked calls. "
+        + destination
+        + " Logs and errors remain sanitized; this is not upload consent.",
+        should_warn,
+    )
+
+
+def privacy_operation(destination: str):
+    """Warn once around an outer synchronous operation; never propagate permission."""
+    return _warning_operation(
+        "Sensitive-data redaction is disabled for this operation. "
+        + destination
+        + " Logs and errors remain sanitized; previously redacted data cannot be restored.",
+        lambda kwargs: not checked_policy(kwargs.get("redact_sensitive", True)),
+    )
 
 
 LOCAL_WARNING = "Original content is retained in the returned local data; saving it creates plaintext."

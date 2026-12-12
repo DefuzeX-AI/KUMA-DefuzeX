@@ -6,6 +6,91 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.9.1 release notes
+
+Bug fixes plus one additive option (`retry`); no existing signature changes.
+Regression checks live in `tools/verify_review_fixes.py`.
+
+- Transport: a connection reset, TLS failure or timeout while reading a response
+  body is now a retryable `network_error` / `network_timeout` instead of a raw
+  `OSError`. A malformed body on a 2xx status is a `ServiceError`, not
+  "request rejected as invalid". Retryable 429 and 503 responses honor
+  `Retry-After` (1..60 s), not only `api_key_service_unavailable`.
+- Trace evidence: spans whose parent started before the capture window (an
+  application, request or pytest span around the Agent) are kept and marked
+  `trace_topology_partial`; previously the whole subtree was discarded.
+- Logs: a log truncated and rewritten in place that grows past its old size now
+  starts a new segment instead of resuming mid-content.
+- Files: timestamp-only changes (`touch`, byte-identical rewrites, a directory
+  whose child changed) are no longer reported as modifications; a regular file
+  named `build`, `dist`, `target` etc. is observed (only directories with those
+  names are excluded, now documented in `runtime-evidence.md`).
+- Local submission records no longer store file diffs that the sensitive-data
+  scanner rejects when `upload_diff=False`.
+- Credential key names: camelCase spellings (`dbPassword`, `clientSecret`,
+  `privateKey`, `idToken`) and `secret_key` / `passphrase` are recognized.
+- Capture: nested or recursive `@capture` calls join the outer capture instead
+  when masks are compatible. An inner local veto disables outer upload.
+  Conflicting masks fail before the inner call. `KUMA_CAPTURE_PERSIST=local` set after decoration is honored; one
+  unreadable capture file no longer breaks `list_captures`.
+- Observation buffering no longer re-serializes the whole buffer on every span.
+- Judge batch: one malformed but correlated item becomes that item's error
+  instead of discarding every result; the batch idempotency key is derived from
+  the item keys so a retry on the same provider replays instead of re-judging.
+- Legacy `run_experiment`: an invalid budget raises before any review, and an
+  account-wide failure (invalid key, forbidden, quota) stops further requests, returning partial results without experiment creation.
+- Login: `kuma logout` completes when the key is already expired/revoked (401)
+  or missing from the vault; `kuma login --new` revokes and deletes the key it
+  replaces. If revocation fails, the disabled old login and pending replacement
+  remain available. Resume login to finish.
+- `KumaClient` legacy errors keep the stable code, retryability and request ID
+  and are catchable as `PermissionDeniedError` / `LimitExceededError`.
+- Agent Profile structured input schemas (frozen mappings) validate correctly; a
+  non-string custom report `schema_version` is a `ValidationError`; deeply nested
+  JSON in tool/schema files is a `ValidationError` instead of a traceback.
+- Default redaction that removes an email, IPv4 address or home path from the
+  task/tools now fails with `requirements_pii` and a clear fix instead of a
+  misleading "must match the requirements revision".
+- `.gitignore` CRLF line endings are preserved when `/.kuma/` is appended.
+- CI now runs the ten verification scripts and one test module it previously
+  skipped (`verify_runtime_trace.py` had been failing unnoticed; its stale
+  expectation is updated to the 0.3.3 forward-compatible behavior).
+- File evidence paths, local diff headers and snapshot reasons are now
+  repository-relative (`src/app.py`), as `FileChange.path` documents. They
+  previously carried the absolute host path (home directory, user name) into
+  the legacy Official upload. Reasons for a sensitive path such as `.env`
+  keep only their code. Directories no longer appear as `modified` noise.
+- Frozen public values (`TestReport`, `Case`, `KumaError.details` and other
+  read-only mappings) can now be hashed, deep-copied, pickled and sent to a
+  process pool. They stay immutable; `copy()` and `|` still return a dict.
+- `kuma review --retry` / `client.review(..., retry=True)` selects one separately
+  billable retry per automatic request. Repeat the flag to recover it, even
+  after a lost acknowledgement. The original key remains unchanged. A new
+  manual key without the flag selects a further independent attempt.
+- Ctrl-C (`KeyboardInterrupt`) and `SystemExit` raised while a `mask_spans`
+  callback runs now stop the program instead of becoming a configuration
+  error. Original content is still cleared first; an earlier Agent exception
+  stays attached as the interrupt's context.
+- An Official Judgment with status `pass` that also reports issues, an
+  issue step, or an incomplete/defective/anomalous assessment axis keeps its
+  status but gains `extensions["verdict_conflicts"]` and a RuntimeWarning.
+- Local OTLP receiver: binds exclusively on Windows (another process can no
+  longer share the port and read the bearer header), serves up to 16
+  connections in parallel so idle local connections cannot stall the
+  exporter, reports a busy port as `ConfigurationError(otlp_port_unavailable)`,
+  and records unexpected mapping failures as `trace_export_failed`.
+- Privacy scanner rules that matched specific test fixtures
+  (`tampered_token`, `password=db_password,`, `Path(tmpdir) / "private.pem"`,
+  one PEM template) are replaced by general rules: keyword arguments that
+  pass a credential-named variable, `Path(var) / "file"` expressions, any
+  `-----BEGIN ... PRIVATE KEY-----` template, and camelCase names such as
+  `dbPassword=...` (while `tokenCount` and `maxTokens` stay ordinary).
+- Anthropic capture now supports `anthropic>=0.51.0,<3` (tested on 0.125.0,
+  1.0.0, 1.17.0, 2.0.0 and 2.20.0) instead of `<1`. Newer clients trace each
+  call themselves (on by default); only native children of a live owned
+  Anthropic span are ignored. Unpaired native calls remain visible. CI also
+  re-runs the Anthropic checks on the 0.x line.
+
 ## 0.9.0 release scope
 
 This minor update adds one recommended trajectory review entry:

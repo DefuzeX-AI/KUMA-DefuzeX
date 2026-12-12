@@ -12,10 +12,10 @@ from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
-from .capture_backend import validate_backend
+from ._json_values import FrozenMap
+from .capture_backend import ANTHROPIC_NATIVE_SCOPE, validate_backend
 from .capture_block import CAPTURE_BLOCKED, require_capture_allowed
 from .capture_instrumentation import capture_instrumentation, validate_framework
 from .capture_privacy import redact_capture_json
@@ -233,6 +233,8 @@ class CaptureSession:
         validate_backend(instrumentation_backend, framework)
         if auto_upload is not None and type(auto_upload) is not bool:
             raise ValidationError("auto_upload must be a boolean or None")
+        self._persist = persist
+        self._requested_auto_upload = auto_upload
         self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
@@ -292,6 +294,8 @@ class CaptureSession:
         Returns:
             Same calling convention, arguments, result and exception semantics.
             No shared last-session state; use with/async with for direct status access.
+            Nested calls share the outer capture. An inner local veto disables
+            its upload. A distinct inner mask is rejected before execution.
         Raises:
             ConfigurationError: Reused template or unsupported callable. Invocation
                 retains existing capture entry/save errors and original Agent priority.
@@ -316,7 +320,8 @@ class CaptureSession:
             @wraps(function)
             async def asynchronous(*args, **kwargs):
                 """Capture the actual awaited call, preserving cancellation and async exit."""
-                if CAPTURE_BLOCKED.get():
+                if CAPTURE_BLOCKED.get() or template._join_outer():
+                    # Nested or recursive decorated calls join the outer capture.
                     return await function(*args, **kwargs)
                 async with template._fresh(
                     redact_sensitive=False,
@@ -328,7 +333,8 @@ class CaptureSession:
         @wraps(function)
         def synchronous(*args, **kwargs):
             """Run one original invocation through the canonical synchronous lifecycle."""
-            if CAPTURE_BLOCKED.get():
+            if CAPTURE_BLOCKED.get() or template._join_outer():
+                # Nested or recursive decorated calls join the outer capture.
                 return function(*args, **kwargs)
             with template._fresh(
                 redact_sensitive=False,
@@ -336,6 +342,19 @@ class CaptureSession:
                 return function(*args, **kwargs)
 
         return synchronous
+
+    def _join_outer(self) -> bool:
+        """Never silently discard an inner mask or upgrade local-only consent."""
+        outer = active_capture()
+        if outer is None:
+            return False
+        if self._mask_spans is not None and self._mask_spans is not outer._mask_spans:
+            raise ConfigurationError(
+                "Nested capture requires the same outer mask_spans"
+            )
+        if _upload_policy(self._persist, self._requested_auto_upload) is False:
+            outer._auto_upload = False
+        return True
 
     @capture_operation(
         "Captured content is retained locally and saved on exit.", collection=True
@@ -351,6 +370,10 @@ class CaptureSession:
         result = copy.copy(self)
         result._requirements = copy.deepcopy(self._requirements)
         result._identifier = "cap_" + uuid.uuid4().hex
+        # A decorator template is built at import time; re-read the
+        # KUMA_CAPTURE_PERSIST veto for every invocation so a later local veto
+        # (for example from a loaded .env file) is never ignored.
+        result._auto_upload = _upload_policy(self._persist, self._requested_auto_upload)
         return result
 
     def __enter__(self) -> CaptureSession:
@@ -388,6 +411,12 @@ class CaptureSession:
                 redact_sensitive=False,
                 mask_spans=self._mask_spans,
             )
+        if self._instrumentation.get("framework") == "anthropic" and (
+            self._instrumentation.get("status") in {"kuma_enabled", "kuma_reused"}
+        ):
+            # anthropic>=2 also traces each call itself, as a child of the
+            # owned hook's span; keep one span per model call.
+            self._observation._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
         self._observation.__enter__()
         self._state = "active"
         self._active_token = _ACTIVE_CAPTURE.set(self)
@@ -979,7 +1008,7 @@ def judge_capture(
             )
         except KumaTimeoutError as error:
             # Also retain the known handle when a single HTTP status read timed out.
-            error.details = MappingProxyType({"operation_id": accepted["operation_id"]})
+            error.details = FrozenMap({"operation_id": accepted["operation_id"]})
             raise
     if (
         review["trace_id"] != uploaded["id"]

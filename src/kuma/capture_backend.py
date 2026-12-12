@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import os
 import sys
 from typing import Any
@@ -11,23 +10,25 @@ from .errors import ConfigurationError
 
 
 def check_anthropic_client() -> None:
-    """Reject unsupported or native-tracing clients before owned hooks are installed.
+    """Reject unsupported clients before owned hooks are installed.
 
-    The supported range is >=0.51.0,<1. Constructor capability checks also reject
-    future native tracing backports. Never change application clients or environment;
-    application-owned native wiring remains available through existing mode.
+    The supported range is >=0.51.0,<3. Clients with built-in OpenTelemetry
+    tracing (the ``open_telemetry`` constructor option, on by default) are
+    allowed: the owned hook skips only matching parent-linked duplicate
+    ``ANTHROPIC_NATIVE_SCOPE`` spans. Application clients and the environment
+    are never changed; native-only wiring stays available through existing mode.
     """
     from importlib.metadata import version
 
-    import anthropic
     from packaging.version import Version
 
     installed = Version(version("anthropic"))
-    if not Version("0.51.0") <= installed < Version("1"):
+    if not Version("0.51.0") <= installed < Version("3"):
         raise ValueError("unsupported Anthropic client")
-    for client in (anthropic.Anthropic, anthropic.AsyncAnthropic):
-        if "open_telemetry" in inspect.signature(client).parameters:
-            raise ValueError("native Anthropic tracing conflicts with owned hooks")
+
+
+# Instrumentation scope of the Anthropic SDK's own spans (anthropic>=2).
+ANTHROPIC_NATIVE_SCOPE = "com.anthropic.sdk.python"
 
 
 def validate_backend(backend: str | None, framework: str | None = None) -> None:

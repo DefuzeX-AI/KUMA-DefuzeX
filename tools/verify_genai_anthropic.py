@@ -1,6 +1,8 @@
 """Actual Anthropic clients/OTel with deterministic model HTTP and no external sockets."""
 
 import asyncio
+import importlib
+import inspect
 import json
 import os
 import socket
@@ -12,7 +14,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import anthropic
-import httpx
 from opentelemetry.instrumentation.genai.anthropic import AnthropicInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -26,6 +27,14 @@ from kuma.capture_store import load_capture
 from kuma.errors import ConfigurationError
 from kuma.mask import MaskSpansResult, SpanPatch
 from kuma.trajectory_atif import prepare_atif
+
+# anthropic>=1 is built on httpx2, earlier releases on httpx: use whichever
+# HTTP library the installed client actually loaded.
+httpx = importlib.import_module(
+    "httpx2"
+    if hasattr(importlib.import_module("anthropic._base_client"), "httpx2")
+    else "httpx"
+)
 
 
 def message(tool=False):
@@ -480,11 +489,8 @@ class GenAIAnthropicTests(unittest.TestCase):
         ):
             wiring.prepare_instrumentation("anthropic", self.provider, "genai")
 
-        def native(*, open_telemetry=None):
-            return None
-
         with (
-            patch.object(anthropic, "Anthropic", native),
+            patch("importlib.metadata.version", return_value="3.0.0"),
             self.assertRaises(ConfigurationError),
         ):
             wiring.prepare_instrumentation("anthropic", self.provider, "genai")
@@ -498,6 +504,54 @@ class GenAIAnthropicTests(unittest.TestCase):
         )
         with self.assertRaises(ConfigurationError):
             wiring.prepare_instrumentation("anthropic", object(), "genai")
+
+    @unittest.skipUnless(
+        "open_telemetry" in inspect.signature(anthropic.Anthropic).parameters,
+        "client has no built-in tracing",
+    )
+    def test_native_only_calls_survive_with_and_without_owned_hook(self):
+        for existing in (True, False):
+            with anthropic.Anthropic(
+                api_key="synthetic-key",
+                base_url="https://synthetic.invalid",
+                max_retries=0,
+                http_client=httpx.Client(transport=httpx.MockTransport(self.http)),
+                open_telemetry={"tracer_provider": self.provider},
+            ) as client:
+                bound = client.messages.create
+                scope = (
+                    capture(
+                        "Synthetic task",
+                        framework="existing",
+                        tracer_provider=self.provider,
+                        repo_path=self.repo,
+                        storage_path=self.saved,
+                        auto_upload=False,
+                    )
+                    if existing
+                    else self.scope()
+                )
+                with scope as session:
+                    bound(**parameters())
+                self.assertEqual(len(session.export()["observation"]["spans"]), 1)
+
+    @unittest.skipUnless(
+        "open_telemetry" in inspect.signature(anthropic.Anthropic).parameters,
+        "client has no built-in tracing",
+    )
+    def test_builtin_client_tracing_is_not_duplicated(self):
+        transport = httpx.MockTransport(self.http)
+        client = anthropic.Anthropic(
+            api_key="synthetic-key",
+            base_url="https://synthetic.invalid",
+            max_retries=0,
+            http_client=httpx.Client(transport=transport),
+            open_telemetry={"tracer_provider": self.provider},
+        )
+        with self.scope() as session:
+            client.messages.create(**parameters())
+        document = self.document(session, count=1)
+        self.assertEqual(document["observation"]["capture_status"], "complete")
 
     def test_stream_tool_proposals_and_concurrent_async_scopes(self):
         self.tool = True

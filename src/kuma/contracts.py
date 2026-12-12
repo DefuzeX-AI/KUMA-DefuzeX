@@ -47,7 +47,13 @@ def _freeze_json(value: Any, name: str) -> Any:
 def _require_schema_version(value: str, family: str) -> None:
     """Require the exact schema version for an immutable public contract."""
     prefix = f"defuzex.{family}.v"
-    if not value.startswith(prefix) or not value[len(prefix) :].isdigit():
+    # isascii(): str.isdigit() also accepts digits such as "²" that int() rejects.
+    if (
+        not isinstance(value, str)
+        or not value.startswith(prefix)
+        or not value[len(prefix) :].isascii()
+        or not value[len(prefix) :].isdigit()
+    ):
         raise ValidationError(f"Invalid {family} schema version: {value!r}")
     if int(value[len(prefix) :]) != 1:
         raise ValidationError(

@@ -9,7 +9,7 @@ import json
 import re
 import zlib
 
-from ._json_values import detach_json
+from ._json_values import canonical_text, detach_json
 from .errors import ValidationError
 from .repository.case_artifact_io import _unique_object
 from .trajectory_l1 import _keys, _text
@@ -281,13 +281,7 @@ def result(value: dict, action: str, data: dict, *, media: bool, privacy: bool) 
     if action == "reports.get":
         fields.add("payload")
         _require(value["id"] == data["id"] and isinstance(value["payload"], dict))
-        encoded = json.dumps(
-            value["payload"],
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        encoded = canonical_text(value["payload"], ascii=False).encode("utf-8")
         _require(
             len(encoded) <= 1048576
             and hashlib.sha256(encoded).hexdigest() == value["content_sha256"]
