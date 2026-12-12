@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import os
 import time
 import warnings
 from contextlib import suppress
 
+from ._json_values import canonical_digest
 from ._login_store import PROFILE_V2, LoginStore, fingerprint
 from ._login_wire import API_BASE, CONTENT_POLICY, timestamp
 from .errors import ConfigurationError, KumaError
@@ -29,15 +28,7 @@ _ERRORS = {
 
 def _digest(value: object) -> str:
     """Hash canonical finite JSON without logging or storing its private content."""
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode()
-    ).hexdigest()
+    return canonical_digest(value, ascii=True)
 
 
 def _consent(*, raw: bool = False) -> tuple[dict, str] | None:

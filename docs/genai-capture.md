@@ -107,13 +107,15 @@ without an existing GenAI selection, or explicit OpenInference, is rejected for
 this new framework; old framework defaults do not change. There is no KUMA
 Anthropic client replacement or new model-forwarding endpoint.
 
-The supported client range is **anthropic>=0.51.0,<1**, with actual 0.51.0 and
-0.125.0 compatibility tests. Anthropic 1.x/2.x are not supported by this owned
-integration: native tracing can already exist in 1.x, so a simple `<2` bound is
-insufficient. KUMA checks both client constructor signatures before setup and
-rejects native-tracing-capable backports, rather than changing client options or
-environment. `framework="existing"` remains available for application-owned
-native wiring, without a promise that it records compatible bodies.
+The supported client range is **anthropic>=0.51.0,<3**, tested on 0.125.0,
+1.0.0, 1.17.0, 2.0.0 and 2.20.0. Newer clients (later 1.x and all 2.x) trace
+each call themselves through their `open_telemetry` option, which is on by
+default. When both write to the capture's tracer provider, the client's span
+(instrumentation scope `com.anthropic.sdk.python`) is ignored only under a live
+owned Anthropic parent in the same trace. An unpaired native span is retained,
+including calls through methods bound before hook installation. KUMA never changes client options or the environment.
+`framework="existing"` remains available for application-owned native wiring,
+without a promise that it records compatible bodies.
 
 Use actual `anthropic.Anthropic` / `AsyncAnthropic` clients normally inside the
 scope. JSON Messages, `messages.create(stream=True)` and `messages.stream()` are

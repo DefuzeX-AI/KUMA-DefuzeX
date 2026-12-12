@@ -86,6 +86,22 @@ class ObservationBuffer:
         self.fields = 0
         self.reasons: set[str] = set()
         self.truncated = False
+        # Running compact-JSON size of ``self.spans`` so that each span end costs
+        # one span serialization instead of re-serializing the whole buffer.
+        self._sizes: dict[tuple[str, str], int] = {}
+        self._span_bytes = 0
+
+    def _identity(self, span: dict[str, Any]) -> tuple[str, str]:
+        return span["trace_id"], span["span_id"]
+
+    def _content_size(self) -> int:
+        """Return ``json_size(self.spans)`` from the cached per-span sizes."""
+        return 2 + self._span_bytes + max(0, len(self.spans) - 1)
+
+    def _resize(self) -> None:
+        """Recompute cached sizes after spans were changed in place."""
+        self._sizes = {self._identity(s): json_size(s) for s in self.spans}
+        self._span_bytes = sum(self._sizes.values())
 
     def loss(self, reason: str, *, count: int = 0) -> None:
         """Record unavailable spans and a stable mapper/lifecycle reason."""
@@ -125,15 +141,17 @@ class ObservationBuffer:
         self.reasons.update(reasons)
         self.truncated |= truncated
         identity = (mapped["trace_id"], mapped["span_id"])
-        if any((s["trace_id"], s["span_id"]) == identity for s in self.spans):
+        if identity in self._sizes:
             self.loss("trace_span_duplicate")
             return
         self.spans.append(mapped)
+        self._sizes[identity] = size = json_size(mapped)
+        self._span_bytes += size
         if len(self.spans) > min(self.limits.max_spans, 10_000):
             self._remove_low_priority()
             self.loss("trace_span_limit")
             self.reasons.add("trace_span_sampled")
-        while json_size(self.spans) > min(
+        while self._content_size() > min(
             self.limits.max_total_bytes, MAX_OBSERVATION_BYTES
         ):
             self._reduce()
@@ -143,6 +161,7 @@ class ObservationBuffer:
         parents = {s["parent_span_id"] for s in self.spans}
         worst = max(self.spans, key=lambda span: _span_priority(span, parents))
         self.spans.remove(worst)
+        self._span_bytes -= self._sizes.pop(self._identity(worst))
 
     def _reduce(self) -> None:
         """Reduce a nonempty over-budget buffer by one whole field or span.
@@ -151,6 +170,7 @@ class ObservationBuffer:
         budget; bounded metadata alone fits the minimum observation budget.
         """
         if omit_largest_model_body(self.spans):
+            self._resize()
             self.fields = min(999_999_999, self.fields + 1)
             self.reasons.add("trace_model_content_size_limit")
         else:

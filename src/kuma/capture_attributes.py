@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import math
 from typing import Any
 
+from ._json_values import canonical_text
 from .repository.tool_capabilities import _plain_json
 
 BODY_KEYS = frozenset(
@@ -59,9 +59,7 @@ def body_value(value: Any) -> Any:
     is an observed value. No prefix is returned on size failure. No I/O or scan.
     """
     plain = _plain_json(value)
-    encoded = json.dumps(
-        plain, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    encoded = canonical_text(plain, ascii=True).encode("utf-8")
     if len(encoded) > BODY_BYTES:
         raise ValueError("capture body exceeds limit")
     return plain

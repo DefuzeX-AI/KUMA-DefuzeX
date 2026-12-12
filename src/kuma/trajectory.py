@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ._json_values import canonical_text
 from .capture_privacy import redact_capture_json
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
@@ -99,13 +99,7 @@ def prepare_review(
 
 def _canonical(value: Mapping[str, Any]) -> bytes:
     """Encode validated JSON under the complete bundle bound with stable fingerprint ordering."""
-    encoded = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    encoded = canonical_text(value, ascii=False).encode("utf-8")
     if len(encoded) > 4 * 1024 * 1024:
         raise ValidationError("Trajectory bundle exceeds the 4 MiB limit")
     return encoded

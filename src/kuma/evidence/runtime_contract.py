@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .._json_values import JsonStructureError, detach_json
+from .._json_values import JsonStructureError, canonical_text, detach_json
 from .runtime_diff_contract import (
     RUNTIME_FILE_DIFF_MAX_BYTES,
     RUNTIME_FILE_DIFF_OMISSION_REASONS,
@@ -90,13 +89,7 @@ _KIND_OPTIONAL_FIELDS = {
 def runtime_evidence_json(value: Mapping[str, Any]) -> str:
     """Serialize one canonical envelope as bounded UTF-8 JSON text."""
 
-    return json.dumps(
-        _json_value(value),
-        ensure_ascii=True,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
+    return canonical_text(_json_value(value), ascii=True)
 
 
 def _json_value(value: Any) -> Any:
@@ -225,13 +218,7 @@ def runtime_claim_bytes(value: Any) -> bytes:
     if isinstance(value, str):
         return value.encode("utf-8", "surrogatepass")
     plain = detach_json(value)
-    return json.dumps(
-        plain,
-        ensure_ascii=True,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    return canonical_text(plain, ascii=True).encode("utf-8")
 
 
 def runtime_agent_output_bytes(value: Any) -> bytes:
@@ -245,13 +232,7 @@ def runtime_agent_output_bytes(value: Any) -> bytes:
     if value is None:
         raise JsonStructureError("agent output must not be null")
     plain = detach_json(value)
-    return json.dumps(
-        plain,
-        ensure_ascii=True,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    return canonical_text(plain, ascii=True).encode("utf-8")
 
 
 def runtime_claim_sha256(value: Any) -> str:

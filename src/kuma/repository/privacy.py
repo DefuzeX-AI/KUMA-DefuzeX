@@ -16,9 +16,13 @@ from ._privacy_syntax import source_value_spans
 
 REDACTED = "[REDACTED]"
 _CREDENTIAL_NAME = (
-    r"(?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?"
-    r"(?:api[_-]?key|(?:access|auth|refresh|tampered|session)[_-]?token|token|"
-    r"client[_-]secret|secret[_-]access[_-]key|private[_-]key|"
+    # Optional prefix: ``db_``/``db.``/``db-`` style, or a camelCase prefix
+    # such as ``db`` in ``dbPassword`` (case-sensitive so ``tokenCount`` and
+    # ``maxTokens`` stay ordinary fields).
+    r"(?:[A-Za-z][A-Za-z0-9_.-]*[_.-]|(?-i:[A-Za-z][A-Za-z0-9]*(?=[A-Z])))?"
+    r"(?:api[_-]?key|(?:access|auth|refresh|session)[_-]?token|token|"
+    r"client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|"
+    r"passphrase|"
     r"credential(?:s)?|password|passwd|secret|auth(?:orization)?|(?:set[_-]?)?cookie)"
 )
 _CREDENTIAL_KEY = re.compile(rf"(?i)^{_CREDENTIAL_NAME}$")
@@ -29,15 +33,18 @@ _SOURCE_REFERENCE = re.compile(
       (?P<environment>os\.environ\.get\([\t ]*
         (?P<quote>["'])[A-Z_][A-Z0-9_]*(?P=quote)
         (?:[\t ]*,[\t ]*(?:""|''))?[\t ]*\))
-    |password[\t ]*=[\t ]*(?P<keyword>db_password),
-    |private_key[\t ]*=[\t ]*(?P<path>Path\(tmpdir\)[\t ]*/[\t ]*"private\.pem")
+    |[A-Za-z_][A-Za-z0-9_]*[\t ]*=[\t ]*
+      (?P<keyword>(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*),
+    |[A-Za-z_][A-Za-z0-9_]*[\t ]*=[\t ]*
+      (?P<path>Path\([\t ]*[A-Za-z_][A-Za-z0-9_.]*[\t ]*\)
+        (?:[\t ]*/[\t ]*(?P<pquote>["'])[A-Za-z0-9_.-]+(?P=pquote))+)
     )[\t ]*$"""
 )
 _PEM_SOURCE_TEMPLATE = re.compile(
     r"""(?mx)^[\t ]*pem[\t ]*=[\t ]*\(
-    "(?P<header>-----BEGIN\ PRIVATE\ KEY-----)\\n"[\t ]*\+[\t ]*
-    "\\n"\.join\(lines\)[\t ]*\+[\t ]*
-    "\\n-----END\ PRIVATE\ KEY-----\\n"\)[\t ]*$"""
+    "(?P<header>-----BEGIN\ (?P<kind>[A-Z]+\ )?PRIVATE\ KEY-----)\\n"[\t ]*\+[\t ]*
+    "\\n"\.join\([\t ]*[A-Za-z_][A-Za-z0-9_.]*[\t ]*\)[\t ]*\+[\t ]*
+    "\\n-----END\ (?P=kind)?PRIVATE\ KEY-----\\n"\)[\t ]*$"""
 )
 _ASSIGNMENT = re.compile(
     rf"(?i)(?<![\w])(?P<label>{_CREDENTIAL_NAME}[\"']?\s*[:=]\s*(?:\*\*\s*)?)"
@@ -210,6 +217,9 @@ def _source_reference_spans(text: str) -> tuple[tuple[int, int], ...]:
     No imports, environment reads, parsing execution or filesystem access occur.
     The AST helper adds bounded getter/reference and boolean-option forms;
     individual RHS values, never entire statements, receive the exemption.
+    Recognized forms: ``os.environ.get("NAME")``, a keyword argument naming a
+    credential variable (``password=db_password,``) and a ``Path(var) / "f"``
+    expression.
     """
     return source_value_spans(text) + tuple(
         match.span(name)
@@ -217,6 +227,21 @@ def _source_reference_spans(text: str) -> tuple[tuple[int, int], ...]:
         if match.end() - match.start() <= 4096
         for name in ("environment", "keyword", "path")
         if match[name] is not None
+        and (name != "keyword" or _names_credential(match[name]))
+    )
+
+
+def _names_credential(reference: str) -> bool:
+    """Accept ``password=db_password,`` style references, not bare literals.
+
+    A keyword argument is only treated as a variable reference when the
+    referenced (dotted) name itself names a credential, such as
+    ``db_password`` or ``settings.api_token``; ``password=hunter2,`` stays a
+    finding.
+    """
+    name = reference.rpartition(".")[2]
+    return not name.casefold().startswith(("not_", "non_")) and bool(
+        _CREDENTIAL_KEY.fullmatch(name)
     )
 
 
@@ -728,8 +753,11 @@ def _credential_value(key: str, value: Any, *, containers: bool = False) -> bool
     no environment access or interpolation occurs. Prefix/suffix/encoded forms
     and container values retain the existing sensitive-value behavior.
     """
+    # Split camelCase/PascalCase words first so ``dbPassword``, ``clientSecret``
+    # and ``privateKey`` normalize like ``db_password`` and ``private_key``.
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", key)
     normalized = "_".join(
-        part for part in re.split(r"[^a-z0-9]+", key.casefold()) if part
+        part for part in re.split(r"[^a-z0-9]+", words.casefold()) if part
     )
     return bool(_CREDENTIAL_KEY.fullmatch(normalized)) and (
         (containers and isinstance(value, (dict, list)))

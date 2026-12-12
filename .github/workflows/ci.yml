@@ -77,6 +77,14 @@ jobs:
       - run: python tools/verify_trajectory.py
       - run: python tools/verify_capture.py
       - run: python tools/verify_capture_boundaries.py
+      # Previously never run in CI (verify_runtime_trace had silently broken).
+      - run: python tools/verify_busy_support.py
+      - run: python tools/verify_capture_atif.py
+      - run: python tools/verify_genai_boundaries.py
+      - run: python tools/verify_instrument_selection.py
+      - run: python tools/verify_review.py
+      - run: python tools/verify_review_fixes.py
+      - run: python -m unittest discover -s tests -p test_capture_trajectory_docs.py
       - run: python tools/verify_safe_diagnostics.py
 
   windows:
@@ -106,6 +114,14 @@ jobs:
       - run: python tools/verify_trajectory.py
       - run: python tools/verify_capture.py
       - run: python tools/verify_capture_boundaries.py
+      # Previously never run in CI (verify_runtime_trace had silently broken).
+      - run: python tools/verify_busy_support.py
+      - run: python tools/verify_capture_atif.py
+      - run: python tools/verify_genai_boundaries.py
+      - run: python tools/verify_instrument_selection.py
+      - run: python tools/verify_review.py
+      - run: python tools/verify_review_fixes.py
+      - run: python -m unittest discover -s tests -p test_capture_trajectory_docs.py
 
   macos:
     name: macOS
@@ -134,6 +150,14 @@ jobs:
       - run: python tools/verify_trajectory.py
       - run: python tools/verify_capture.py
       - run: python tools/verify_capture_boundaries.py
+      # Previously never run in CI (verify_runtime_trace had silently broken).
+      - run: python tools/verify_busy_support.py
+      - run: python tools/verify_capture_atif.py
+      - run: python tools/verify_genai_boundaries.py
+      - run: python tools/verify_instrument_selection.py
+      - run: python tools/verify_review.py
+      - run: python tools/verify_review_fixes.py
+      - run: python -m unittest discover -s tests -p test_capture_trajectory_docs.py
 
   otel-compatibility:
     name: OTel ${{ matrix.otel-version }}
@@ -224,4 +248,14 @@ jobs:
       - run: python -m pip install . -r examples/requirements-instrumentation.txt "coverage>=7.10,<8"
       - run: coverage run --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_capture_boundaries.py
       - run: coverage run --append --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_capture.py
+      - run: coverage run --append --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_review_fixes.py
       - run: coverage report --fail-under=100
+      # These need the OpenTelemetry SDK / Anthropic packages installed above.
+      - run: python tools/verify_capture_decorators.py
+      - run: python tools/verify_capture_defaults.py
+      - run: python tools/verify_capture_mask.py
+      - run: python tools/verify_runtime_trace.py
+      - run: python tools/verify_genai_anthropic.py
+      # The extra allows anthropic 0.x through 2.x; also check the oldest line.
+      - run: python -m pip install "anthropic>=0.51.0,<1"
+      - run: python tools/verify_genai_anthropic.py

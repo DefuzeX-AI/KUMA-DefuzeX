@@ -11,8 +11,14 @@ import warnings
 import webbrowser
 
 from . import _login_wire as wire
-from ._login_store import PROFILE_V2, LoginStore, fingerprint, selected_key
-from .errors import ConfigurationError
+from ._login_store import (
+    PROFILE_V2,
+    LoginStore,
+    MissingSecret,
+    fingerprint,
+    selected_key,
+)
+from .errors import AuthenticationError, ConfigurationError
 
 
 def _fresh(pending: LoginStore, previous: dict | None, open_browser: bool) -> dict:
@@ -83,6 +89,37 @@ def _fresh(pending: LoginStore, previous: dict | None, open_browser: bool) -> di
     return result
 
 
+def _release_replaced_key(store: LoginStore, grant: str) -> None:
+    """Keep the old credential recoverable until revocation is confirmed or unnecessary."""
+    _revoke_selected_key(store, grant)
+    store.remove_secret(grant)
+
+
+def _revoke_selected_key(store: LoginStore, grant: str) -> bool:
+    """Revoke the selected key remotely; return whether the service confirmed it.
+
+    A key missing from the vault cannot be revoked remotely, and an expired or
+    already revoked key is rejected with 401 (``unauthorized``). Neither leaves
+    anything to revoke, so both return False and let local removal finish.
+    Network and other service failures still raise so the user can retry.
+    """
+    try:
+        api_key = store.secret(grant)["api_key"]
+    except MissingSecret:
+        return False
+    if api_key is None:
+        return False
+    try:
+        status, response = wire.request("logout", {}, api_key=api_key)
+    except AuthenticationError as exc:
+        if exc.code != "unauthorized":
+            raise
+        return False
+    if status != 200 or response != {"status": "revoked"}:
+        raise wire.invalid()
+    return True
+
+
 def _activate(pending: LoginStore, profile: dict) -> dict:
     """Ack only durable delivered state, then atomically select this approved account."""
     secret = pending.secret(profile["grant_id"])
@@ -123,6 +160,13 @@ def _activate(pending: LoginStore, profile: dict) -> dict:
         )
     # A crash after ack is recoverable via the active pending record, not new issuance.
     if previous is None or previous["grant_id"] != profile["grant_id"]:
+        if previous is not None and previous["state"] in {"active", "disabled"}:
+            # CAS before touching the old grant. A transient failure leaves the
+            # acknowledged replacement pending and the old profile disabled.
+            previous = active.save(
+                dict(previous, state="disabled", enabled=False), previous
+            )
+            _release_replaced_key(active, previous["grant_id"])
         active.save(profile, previous)
     pending.put_secret(
         profile["grant_id"], {"verifier": None, "api_key": secret["api_key"]}
@@ -205,6 +249,14 @@ def login(
         and active["state"] in {"active", "disabled"}
     ):
         return _public_status(active, selected_key())
+    if (
+        not resume
+        and previous is not None
+        and previous["state"] in {"active", "delivered"}
+    ):
+        raise ConfigurationError(
+            "Finish the pending login before starting another", code="login_pending"
+        )
     recoverable = previous is not None and previous["state"] in {
         "pending",
         "delivered",
@@ -314,7 +366,10 @@ def logout(*, revoke: bool = True) -> dict:
     Args:
         revoke: Strict bool, default True. False performs local-only removal, not server revocation.
     Returns:
-        Fixed local status and server_revoked bool, never a secret.
+        Fixed local status and server_revoked bool, never a secret. server_revoked
+        is True only when the service confirmed revocation; a key that was missing
+        from the vault, or already expired/revoked (401), is removed locally with
+        server_revoked False.
     Raises:
         KumaError: Storage or remote revocation failure; local consent is already disabled.
     Side Effects:
@@ -328,11 +383,10 @@ def logout(*, revoke: bool = True) -> dict:
     if profile is None or profile["state"] == "removed":
         return {"status": "not_logged_in", "server_revoked": False}
     profile = store.save(dict(profile, state="disabled", enabled=False), profile)
-    secret = store.secret(profile["grant_id"])
-    if revoke:
-        status, response = wire.request("logout", {}, api_key=secret["api_key"])
-        if status != 200 or response != {"status": "revoked"}:
-            raise wire.invalid()
+    server_revoked = revoke and _revoke_selected_key(store, profile["grant_id"])
+    # Delete the vault entry before marking the profile removed: if deletion
+    # fails the profile stays "disabled" and a retried logout can finish it.
+    store.remove_secret(profile["grant_id"])
     store.save(dict(profile, state="removed"), profile)
     pending = LoginStore(pending=True)
     waiting = pending.load()
@@ -342,5 +396,4 @@ def logout(*, revoke: bool = True) -> dict:
         and waiting["state"] != "removed"
     ):
         pending.save(dict(waiting, state="removed", enabled=False), waiting)
-    store.remove_secret(profile["grant_id"])
-    return {"status": "removed", "server_revoked": revoke}
+    return {"status": "removed", "server_revoked": server_revoked}

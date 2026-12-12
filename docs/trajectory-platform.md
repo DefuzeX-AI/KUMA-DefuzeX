@@ -58,7 +58,9 @@ python -m kuma review NATIVE_L1_OPERATION_UUID --no-redact-sensitive --output re
 Only `source` and CLI `--output` are required. Capture-only `requirements`,
 `repo_path` and `storage_path` reject on trace/UUID. New-request `idempotency_key`
 and `limits` reject on UUID. `expected_trace_id` is UUID-only; new requests bind
-their real uploaded/given trace. See [the complete parameter contract](api-reference.md#kumaclientreview).
+their real uploaded/given trace. A failed review is stored under its automatic key,
+so re-running the same command returns the same failure; add `--retry`
+(`retry=True`) to select one separately billable retry. Repeat the same flag and inputs to recover it. Only use a new manual key without the flag when intentionally starting another review. See [the complete parameter contract](api-reference.md#kumaclientreview).
 CLI `--limits` / `--requirements` reuse bounded unique-key JSON readers;
 `--timeout` is per HTTP, `--wait-timeout` is total local wait (default660).
 Full review JSON goes only to the requested new file; stdout is safe status/IDs.

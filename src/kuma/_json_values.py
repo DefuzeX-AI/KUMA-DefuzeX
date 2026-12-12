@@ -2,11 +2,142 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping
+from dataclasses import fields, is_dataclass
+from pathlib import PurePath
 from types import MappingProxyType
 from typing import Any
+
+
+def plain_json(value: Any) -> Any:
+    """Return a detached JSON-shaped copy: dataclasses and mappings become
+    dicts, lists/tuples become lists, paths become POSIX strings.
+
+    Leaf values are not validated; callers that need strict JSON use
+    :func:`detach_json`.
+    """
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: plain_json(getattr(value, field.name))
+            for field in fields(value)
+        }
+    if isinstance(value, Mapping):
+        return {str(key): plain_json(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain_json(child) for child in value]
+    if isinstance(value, PurePath):
+        return value.as_posix()
+    return value
+
+
+def canonical_text(value: Any, *, ascii: bool) -> str:
+    """Serialize finite JSON canonically: sorted keys, no spaces, no NaN.
+
+    ``ascii`` must match what each caller used before: it changes the bytes,
+    and therefore every digest and idempotency key derived from them, for
+    non-ASCII text. Integer precision is preserved.
+    """
+    return json.dumps(
+        value,
+        ensure_ascii=ascii,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def canonical_digest(value: Any, *, ascii: bool) -> str:
+    """SHA-256 hex digest of :func:`canonical_text` encoded as UTF-8."""
+    return hashlib.sha256(canonical_text(value, ascii=ascii).encode()).hexdigest()
+
+
+class FrozenMap(Mapping):
+    """Immutable, hashable and picklable mapping used for frozen public values.
+
+    ``types.MappingProxyType`` is read-only but cannot be hashed, pickled or
+    deep-copied, so frozen dataclasses holding one (``TestReport``, ``Case``,
+    ``KumaError.details``...) failed ``hash()``, ``copy.deepcopy``, ``pickle``
+    and ``ProcessPoolExecutor`` transfer. This type keeps the read-only mapping
+    API (including ``copy()`` and ``|`` returning a plain dict) and equality
+    with any mapping holding the same items.
+    """
+
+    __slots__ = ("_data", "_hash")
+
+    def __init__(self, data: Any = ()) -> None:
+        if hasattr(self, "_data"):
+            raise AttributeError("FrozenMap is immutable")
+        frozen = {key: _freeze_member(value) for key, value in dict(data).items()}
+        object.__setattr__(self, "_data", MappingProxyType(frozen))
+        object.__setattr__(self, "_hash", None)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("FrozenMap is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("FrozenMap is immutable")
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Any:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __contains__(self, key: Any) -> bool:
+        return key in self._data
+
+    def __hash__(self) -> int:
+        if self._hash is None:
+            object.__setattr__(self, "_hash", hash(frozenset(self._data.items())))
+        return self._hash
+
+    def __repr__(self) -> str:
+        return f"FrozenMap({self.copy()!r})"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (FrozenMap, (self.copy(),))
+
+    def __copy__(self) -> FrozenMap:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> FrozenMap:
+        import copy
+
+        return FrozenMap(copy.deepcopy(self.copy(), memo))
+
+    def copy(self) -> dict[Any, Any]:
+        """Return a shallow plain-dict copy, like ``MappingProxyType.copy()``."""
+        return dict(self._data)
+
+    def __or__(self, other: Any) -> Any:
+        if not isinstance(other, Mapping):
+            return NotImplemented
+        return {**self._data, **other}
+
+    def __ror__(self, other: Any) -> Any:
+        if not isinstance(other, Mapping):
+            return NotImplemented
+        return {**other, **self._data}
+
+
+def _freeze_member(value: Any) -> Any:
+    """Detach nested containers while preserving already frozen contract objects."""
+    if isinstance(value, FrozenMap):
+        return value
+    if isinstance(value, Mapping):
+        return FrozenMap(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_member(child) for child in value)
+    if isinstance(value, set):
+        return frozenset(_freeze_member(child) for child in value)
+    return value
+
 
 MAX_JSON_CONTAINER_DEPTH = 256
 
@@ -114,7 +245,7 @@ def _transform_json(
                 )
                 for key, child in mapping_value.items()
             }
-            return MappingProxyType(transformed) if freeze else transformed
+            return FrozenMap(transformed) if freeze else transformed
         transformed_items = tuple(
             _transform_json(
                 child,
@@ -192,7 +323,7 @@ def freeze_json(value: Any) -> Any:
             shapes and 256-container depth limit as :func:`detach_json`.
 
     Returns:
-        Finite scalars unchanged, mappings as ``MappingProxyType``, and arrays
+        Finite scalars unchanged, mappings as ``FrozenMap``, and arrays
         as tuples. Shared aliases remain valid but become detached copies.
 
     Raises:

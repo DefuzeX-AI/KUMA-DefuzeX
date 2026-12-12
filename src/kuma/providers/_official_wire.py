@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import fields, is_dataclass
-from pathlib import Path
 from typing import Any
 
+from .._json_values import canonical_text, plain_json
 from ..errors import ProviderError
 from ..evidence.trace_mapping import attribute_key_allowed
 from ..repository.privacy import contains_private_data, scan_sensitive_json
@@ -58,31 +56,17 @@ _SPAN_FIELDS = frozenset(
 )
 
 
-def plain_json(value: Any) -> Any:
-    """Return a detached JSON value after rejecting unsupported objects."""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: plain_json(getattr(value, field.name))
-            for field in fields(value)
-        }
-    if isinstance(value, Mapping):
-        return {str(key): plain_json(child) for key, child in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [plain_json(child) for child in value]
-    if isinstance(value, Path):
-        return value.as_posix()
-    return value
+def client_credential_identity(client: Any) -> str:
+    """Return the real key digest or a stable identity for controlled test clients."""
+    value = getattr(client, "credential_identity", None)
+    if isinstance(value, str) and len(value) == 64:
+        return value
+    return hashlib.sha256(b"kuma-controlled-provider-client").hexdigest()
 
 
 def canonical_sha256(value: Any) -> str:
     """Return a deterministic SHA-256 digest of a JSON-compatible value."""
-    raw = json.dumps(
-        plain_json(value),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    raw = canonical_text(plain_json(value), ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 

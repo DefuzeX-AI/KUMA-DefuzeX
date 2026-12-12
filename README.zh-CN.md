@@ -71,9 +71,9 @@ python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output
 详见[完整接入说明](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/capture-lifecycle.md)，包括支持范围、工具规则和缺证据的情况。
 
 GenAI 通过 `instrumentation_backend="genai"` 显式启用，旧 OpenInference
-默认及映射仍保留。Anthropic Messages 本轮仅支持 `anthropic>=0.51.0,<1`
-与 GenAI 后端；1.x／2.x 或带原生 tracing 构造参数的客户端会在自有 hook
-安装前安全拒绝，不会静默修改环境或客户端。详见
+默认及映射仍保留。Anthropic Messages 支持 `anthropic>=0.51.0,<3`
+与 GenAI 后端；新版客户端自带的 tracing span 会作为重复项被忽略，每次模型
+调用只记录一次，不会修改环境或客户端。详见
 [GenAI 接入范围](docs/genai-capture.md)和[浏览器授权](docs/browser-login.md)。
 0.8.0 是包含采集内容默认变化的次版本更新；升级前请阅读上述边界，
 正式发布以 PyPI 和对应 GitHub Release 为准，候选或 main 不等于发行。

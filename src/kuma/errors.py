@@ -7,8 +7,9 @@ accidentally disclose credentials when an exception is printed or logged.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from types import MappingProxyType
 from typing import Any
+
+from ._json_values import FrozenMap
 
 
 class KumaError(Exception):
@@ -53,7 +54,7 @@ class KumaError(Exception):
         self.request_id = request_id
         self.support_code = support_code
         self.retryable = retryable
-        self.details = MappingProxyType(dict(details or {}))
+        self.details = FrozenMap(details or {})
         super().__init__(message)
 
 

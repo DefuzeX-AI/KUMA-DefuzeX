@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping
 from itertools import pairwise
 from typing import Any
 
-from .._json_values import detach_json
+from .._json_values import canonical_text, detach_json
 from ..errors import LimitExceededError, ValidationError
 from ..repository.privacy import redact_sensitive_text, scan_sensitive_json
 from .public_messages import MAX_MESSAGE_BYTES, MAX_PUBLIC_MESSAGES, SOURCE_ACTORS
@@ -26,13 +25,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 
 def assessment_json(value: Any) -> bytes:
     """Encode a detached finite JSON graph deterministically for hash/byte identity."""
-    return json.dumps(
-        detach_json(value),
-        ensure_ascii=True,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    return canonical_text(detach_json(value), ascii=True).encode("utf-8")
 
 
 def _fields(value: Any, names: set[str]) -> bool:

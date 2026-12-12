@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
+from .._json_values import FrozenMap
 from ..contracts import Case, HistoryItem
 from ..errors import ConfigurationError, KumaError, ProviderError
 from ..transport.backend import validate_client_request_id
@@ -15,7 +15,7 @@ from ..transport.backend import validate_client_request_id
 
 def _immutable_mapping(value: Mapping[str, Any] | None) -> Mapping[str, Any]:
     """Detach and recursively freeze Provider context metadata."""
-    return MappingProxyType(dict(value or {}))
+    return FrozenMap(value or {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +139,7 @@ class CaseGenerationContext:
         object.__setattr__(
             self,
             "agent_profile_sections",
-            MappingProxyType(dict(self.agent_profile_sections)),
+            FrozenMap(self.agent_profile_sections),
         )
         if self.max_steps <= 0:
             raise ConfigurationError(

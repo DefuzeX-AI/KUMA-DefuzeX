@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -93,9 +94,20 @@ def runtime_submission_id(run_id: str, input_id: str) -> str:
 
 
 def _relative_path(value: Any, root: Path, limit: int) -> str | None:
-    """Return a bounded non-sensitive path only when it remains under the Run root."""
+    """Return a bounded non-sensitive path only when it remains under the Run root.
+
+    File and log observations are already repository-relative: they are joined
+    to the Run root without following links, never to the process working
+    directory. Absolute values keep the previous resolve-then-relativize check.
+    """
     try:
-        relative = Path(value).resolve().relative_to(root.resolve()).as_posix()
+        base = root.resolve()
+        candidate = Path(value)
+        if candidate.is_absolute():
+            relative = candidate.resolve().relative_to(base).as_posix()
+        else:
+            joined = Path(os.path.normpath(base / candidate))
+            relative = joined.relative_to(base).as_posix()
     except (OSError, TypeError, ValueError):
         return None
     if (

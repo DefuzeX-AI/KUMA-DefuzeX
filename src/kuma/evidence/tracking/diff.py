@@ -40,13 +40,25 @@ def _rename_key(entry: SnapshotEntry) -> tuple[str, int, str] | None:
 
 
 def _changed(before: SnapshotEntry, after: SnapshotEntry) -> bool:
-    """Return whether kind, size, digest, link target, or mode changed."""
+    """Return whether kind, size, digest, link target, or mode changed.
+
+    A timestamp alone is not a change: directory timestamps move whenever a
+    child is added or removed (the child is reported itself), and ``touch`` or
+    a byte-identical rewrite leaves a complete digest unchanged. The timestamp
+    is consulted only when a non-directory entry has no complete digest.
+    """
+    digest_settles = before.file_type == "directory" or (
+        before.hash_complete
+        and after.hash_complete
+        and before.sha256 is not None
+        and after.sha256 is not None
+    )
     return any(
         (
             before.file_type != after.file_type,
             before.mode != after.mode,
             before.size != after.size,
-            before.mtime_ns != after.mtime_ns,
+            not digest_settles and before.mtime_ns != after.mtime_ns,
             before.sha256 != after.sha256,
             before.hash_complete != after.hash_complete,
             before.scan_error != after.scan_error,
@@ -153,55 +165,32 @@ def _renamed_changes(
     return changes
 
 
-def _deleted_changes(
-    removed: Mapping[str, SnapshotEntry], *, upload_diff: bool
+def _one_sided_changes(
+    entries: Mapping[str, SnapshotEntry], *, deleted: bool, upload_diff: bool
 ) -> tuple[list[FileChange], dict[str, str]]:
-    """Build ordered deletion Evidence for unpaired baseline paths."""
+    """Build ordered deletion (baseline-only) or creation (current-only) Evidence."""
     changes: list[FileChange] = []
     local_diffs: dict[str, str] = {}
-    for path in sorted(removed):
-        entry = removed[path]
-        text_diff = _unified_diff(entry, None, old_path=path, new_path=path)
+    side = "before" if deleted else "after"
+    for path in sorted(entries):
+        entry = entries[path]
+        old, new = (entry, None) if deleted else (None, entry)
+        text_diff = _unified_diff(old, new, old_path=path, new_path=path)
         if text_diff is not None:
             local_diffs[path] = text_diff
         changes.append(
             FileChange(
                 path=path,
-                change_type="deleted",
+                change_type="deleted" if deleted else "created",
                 file_type=entry.file_type,
-                before_hash=entry.sha256,
-                before_size=entry.size,
-                before_mode=entry.mode,
                 complete=entry.hash_complete,
-                reason=_reason(entry, None),
+                reason=_reason(old, new),
                 diff=text_diff if upload_diff else None,
-            )
-        )
-    return changes, local_diffs
-
-
-def _created_changes(
-    added: Mapping[str, SnapshotEntry], *, upload_diff: bool
-) -> tuple[list[FileChange], dict[str, str]]:
-    """Build ordered creation Evidence for unpaired current paths."""
-    changes: list[FileChange] = []
-    local_diffs: dict[str, str] = {}
-    for path in sorted(added):
-        entry = added[path]
-        text_diff = _unified_diff(None, entry, old_path=path, new_path=path)
-        if text_diff is not None:
-            local_diffs[path] = text_diff
-        changes.append(
-            FileChange(
-                path=path,
-                change_type="created",
-                file_type=entry.file_type,
-                after_hash=entry.sha256,
-                after_size=entry.size,
-                after_mode=entry.mode,
-                complete=entry.hash_complete,
-                reason=_reason(None, entry),
-                diff=text_diff if upload_diff else None,
+                **{
+                    f"{side}_hash": entry.sha256,
+                    f"{side}_size": entry.size,
+                    f"{side}_mode": entry.mode,
+                },
             )
         )
     return changes, local_diffs
@@ -261,8 +250,12 @@ def compare_snapshots(
     }
     common = before.entries.keys() & after.entries.keys()
     changes = _renamed_changes(removed, added)
-    deleted, deleted_diffs = _deleted_changes(removed, upload_diff=upload_diff)
-    created, created_diffs = _created_changes(added, upload_diff=upload_diff)
+    deleted, deleted_diffs = _one_sided_changes(
+        removed, deleted=True, upload_diff=upload_diff
+    )
+    created, created_diffs = _one_sided_changes(
+        added, deleted=False, upload_diff=upload_diff
+    )
     modified, modified_diffs = _modified_changes(
         before, after, set(common), upload_diff=upload_diff
     )

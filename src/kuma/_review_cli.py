@@ -56,6 +56,7 @@ def _run(args: argparse.Namespace, *, redact_sensitive: bool) -> int:
                 repo_path=args.repo_path,
                 storage_path=args.storage_path,
                 expected_trace_id=args.expected_trace_id,
+                retry=args.retry,
             )
             publish(result)
     except KumaTimeoutError as error:
@@ -100,6 +101,12 @@ def add_review_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--idempotency-key",
         help="new-request logical identity; keep original to recover, never use with UUID",
+    )
+    parser.add_argument(
+        "--retry",
+        action="store_true",
+        help="select one separately billable retry; repeat --retry to recover it; "
+        "never with --idempotency-key or a UUID",
     )
     parser.add_argument(
         "--limits", help="new-request bounded L1 limits JSON file; forbidden with UUID"

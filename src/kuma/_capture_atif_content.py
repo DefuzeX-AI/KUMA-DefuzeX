@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from ._json_values import canonical_text
 from .evidence.trace_tool_content import normalize_tool_content
 
 
 def canonical(value: Any) -> str:
     """Render an already finite detached source value without losing JSON types."""
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
+    return canonical_text(value, ascii=False)
 
 
 def _arguments(value: Any) -> dict | None:

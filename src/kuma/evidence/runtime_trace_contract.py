@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .._json_values import canonical_text
 from ..repository.privacy import scan_sensitive_json
 from ..repository.tool_capabilities import _plain_json
 from .trace_model_content import MODEL_OPERATIONS, validate_model_content
@@ -111,13 +111,7 @@ def _attributes(
         if key in TOOL_CONTENT_KEYS:
             _require(tool and not resource)
             plain = _plain_json(child)
-            encoded = json.dumps(
-                plain,
-                ensure_ascii=True,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
+            encoded = canonical_text(plain, ascii=True).encode("utf-8")
             _require(len(encoded) <= RUNTIME_AGENT_OUTPUT_MAX_BYTES)
         else:
             _require(not isinstance(child, Mapping))

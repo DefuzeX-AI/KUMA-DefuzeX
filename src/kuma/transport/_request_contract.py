@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from .._json_values import is_finite_number
+from .._json_values import canonical_text, is_finite_number
 from ..errors import ProviderError, ValidationError
 from ..repository.strategy_groups import validate_strategy_group_wire_selection
 from .backend import validate_client_request_id
@@ -43,13 +43,7 @@ def canonical_request_sha256(value: Mapping[str, Any]) -> str:
     raw Evidence. Invalid or non-finite JSON raises ``request_state_invalid``.
     """
     try:
-        encoded = json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        encoded = canonical_text(value, ascii=False).encode("utf-8")
     except (TypeError, ValueError):
         raise ProviderError(
             "The request recovery identity is invalid",

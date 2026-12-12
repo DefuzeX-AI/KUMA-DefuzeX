@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 from ._experiment_files import ProgressFile
+from ._json_values import canonical_digest
 from .errors import KumaError, ProviderError, ValidationError
 from .trajectory_wire import validate_response
 from .transport.backend import _ERROR_CLASSES
@@ -44,15 +44,7 @@ ITEM_FIELDS = {
 
 def digest(value) -> str:
     """Hash a finite internal binding without retaining its possibly sensitive input."""
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=True,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode()
-    ).hexdigest()
+    return canonical_digest(value, ascii=True)
 
 
 def _invalid() -> ProviderError:

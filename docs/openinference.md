@@ -59,8 +59,12 @@ deeper than 32 are rejected without object representations in diagnostics.
 
 ## Privacy, bounds and completeness
 
-The shared Evidence sanitizer runs before captured tool/model content is stored.
-Recognized credentials are replaced with `[REDACTED]`; safe surrounding content
+For classic Run Trace Evidence and protected remote operations
+(`redact_sensitive=True`), the shared Evidence sanitizer runs before captured
+tool/model content is stored. `capture()` and `observe()` do **not** apply it:
+they keep original content, and only `mask_spans` and `@block`
+filter it (see the [capture privacy boundary](capture-lifecycle.md#explicit-original-content)).
+Where the sanitizer runs, recognized credentials are replaced with `[REDACTED]`; safe surrounding content
 is retained. Secret-bearing keys are omitted rather than renamed. Scanner rules
 are not a guarantee of finding every unknown secret. No new detector or general
 entropy heuristic is introduced here.

@@ -41,7 +41,7 @@ def _read_json_file(path: str | os.PathLike[str]) -> tuple[Path, Any]:
         )
     try:
         return source, json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValidationError(
             "Tool capability file must contain valid UTF-8 JSON",
             code="tool_capabilities_invalid",

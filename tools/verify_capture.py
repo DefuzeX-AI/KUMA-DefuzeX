@@ -568,7 +568,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             self.assertIn("trace_span_limit", observation["reasons"])
             self.assertGreater(observation["capture_summary"]["dropped_spans"], 0)
 
-    def test_parent_outside_window_is_reported_as_context_gap_not_complete_capture(
+    def test_parent_outside_window_keeps_spans_as_partial_topology(
         self,
     ):
         from kuma.capture_instrumentation import prepare_instrumentation
@@ -591,15 +591,20 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             ) as recorded:
                 self.assertEqual(calls.langchain_call(), "5")
             observation = recorded.export()["observation"]
-            self.assertEqual(observation["capture_status"], "failed")
-            self.assertEqual(observation["spans"], [])
+            # The enclosing request span started before the capture window. Its
+            # children are kept (previously the whole subtree was discarded) and
+            # the gap is reported, so the capture is partial, never complete.
+            self.assertEqual(observation["capture_status"], "partial")
+            self.assertNotEqual(observation["spans"], [])
             self.assertIn("trace_topology_partial", observation["reasons"])
-            with (
-                self.assertRaises(ValidationError),
-                patch.object(CAPTURE_MODULE, "KumaClient") as factory,
-            ):
-                judge_capture(recorded.capture_id, repo_path=repo, storage_path=store)
-            factory.assert_not_called()
+            identities = {s["span_id"] for s in observation["spans"]}
+            self.assertTrue(
+                any(
+                    s["parent_span_id"] is not None
+                    and s["parent_span_id"] not in identities
+                    for s in observation["spans"]
+                )
+            )
 
 
 class BrowserUploadTests(unittest.TestCase):

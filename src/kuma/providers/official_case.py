@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -39,6 +38,9 @@ from ._official_wire import (
     validate_executed_strategy_group,
     validate_official_case_provenance,
 )
+from ._official_wire import (
+    client_credential_identity as _client_credential_identity,
+)
 from .base import CaseGenerationContext
 
 _BEHAVIOR_SPEC_FIELDS = (
@@ -49,14 +51,6 @@ _BEHAVIOR_SPEC_FIELDS = (
 _MAX_BEHAVIOR_FIELD_CHARS = 4000
 _MAX_BEHAVIOR_FIELD_BYTES = 8 * 1024
 _MAX_BEHAVIOR_SPEC_BYTES = 16 * 1024
-
-
-def _client_credential_identity(client: Any) -> str:
-    """Return the real key digest or a stable identity for controlled test clients."""
-    value = getattr(client, "credential_identity", None)
-    if isinstance(value, str) and len(value) == 64:
-        return value
-    return hashlib.sha256(b"kuma-controlled-provider-client").hexdigest()
 
 
 def _casegen_max_steps_limit(entitlements: Mapping[str, Any]) -> int:

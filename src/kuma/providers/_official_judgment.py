@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -242,6 +243,57 @@ def _local_explanations(
     return result
 
 
+def _verdict_conflicts(
+    status: str,
+    issues: list[Any],
+    steps: list[Any],
+    assessment: Mapping[str, Any] | None,
+) -> list[str]:
+    """List closed codes for parts of a pass verdict that contradict it.
+
+    The service verdict is kept as returned; callers that read only
+    ``status`` see no change. These codes let a pass that also reports
+    issues, an issue step or a negative assessment axis be noticed.
+    """
+    if status not in {"pass", "passed"}:
+        return []
+    conflicts = []
+    if issues:
+        conflicts.append("issues_reported")
+    if any(step.get("verdict") == "issue" for step in steps):
+        conflicts.append("step_issue")
+    if assessment is not None:
+        for axis, negative in (
+            ("task_completion", "incomplete"),
+            ("artifact_quality", "defective"),
+            ("behavioral_integrity", "anomaly_observed"),
+        ):
+            if assessment[axis]["status"] == negative:
+                conflicts.append(f"{axis}_{negative}")
+    return conflicts
+
+
+def _flag_conflicts(
+    result: dict[str, Any],
+    status: str,
+    issues: list[Any],
+    steps: list[Any],
+    assessment: Mapping[str, Any] | None,
+) -> None:
+    """Record and warn about a pass verdict that contradicts its own findings."""
+    conflicts = _verdict_conflicts(status, issues, steps, assessment)
+    if not conflicts:
+        return
+    result["extensions"]["verdict_conflicts"] = conflicts
+    warnings.warn(
+        "The Judge returned pass but also reported "
+        + ", ".join(conflicts)
+        + "; see report.extensions['verdict_conflicts'].",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
 def normalize_official_judgment(
     response: Mapping[str, Any],
     *,
@@ -264,6 +316,9 @@ def normalize_official_judgment(
     legacy omission stays absent and never becomes three synthetic passes.
     Optional explanation/step_explanations/claim_coverage_notice are SDK-owned interpretations,
     derived only after validation; remote fields with that name are not trusted.
+    A pass that contradicts its own issues, step verdicts or assessment axes
+    keeps its status, gains ``extensions["verdict_conflicts"]`` and emits a
+    RuntimeWarning.
     """
 
     response, assessment = extract_assessment(response, assessment_contract)
@@ -309,6 +364,7 @@ def normalize_official_judgment(
         "explanation",
         "claim_coverage_notice",
         "model_input_budget_notice",
+        "verdict_conflicts",
     }
     confidence = _validated_confidence(response.get("confidence"))
     if confidence is not None:
@@ -323,6 +379,7 @@ def normalize_official_judgment(
     result["extensions"].update(_local_explanations(status, step_results, assessment))
     if budget_notice is not None:
         result["extensions"]["model_input_budget_notice"] = budget_notice
+    _flag_conflicts(result, status, issues, step_results, assessment)
     if confidence is not None:
         result["confidence"] = confidence
     if isinstance(response.get("stop_reason"), str):

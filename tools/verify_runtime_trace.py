@@ -316,12 +316,27 @@ class RuntimeTraceSmoke(unittest.TestCase):
             None,
             [],
             ["runtime_trace"],
-            ["runtime_evidence", "agent_output", "private"],
+            ["runtime_evidence", "agent_output", "Private"],
+            ["runtime_evidence", "agent_output", "agent_output"],
         ):
             value = upload_config()
             value["runtime_evidence_capabilities"] = wrong
             with self.assertRaises(ProviderError):
                 judge_upload_config(value)
+
+    def test_unknown_advertised_capability_is_ignored(self):
+        # Since 0.3.3 unknown well-formed tokens are optional extensions that
+        # are dropped, never forwarded (forward compatibility).
+        value = upload_config()
+        value["runtime_evidence_capabilities"] = [
+            "runtime_evidence",
+            "agent_output",
+            "private",
+        ]
+        self.assertEqual(
+            judge_upload_config(value).runtime_evidence_capabilities,
+            ("runtime_evidence", "agent_output"),
+        )
 
 
 if __name__ == "__main__":

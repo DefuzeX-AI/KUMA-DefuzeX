@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from . import trajectory_async, trajectory_l1, trajectory_reports
-from ._json_values import detach_json
+from ._json_values import canonical_text, detach_json
 from .errors import ProviderError
 from .repository.case_artifact_io import _unique_object
 from .repository.privacy import scan_sensitive_json
@@ -290,13 +290,7 @@ def _result(
     if operation == "get":
         fields |= {"payload"}
         _require(result["id"] == data["id"] and isinstance(result["payload"], dict))
-        encoded = json.dumps(
-            result["payload"],
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
+        encoded = canonical_text(result["payload"], ascii=False).encode("utf-8")
         _require(hashlib.sha256(encoded).hexdigest() == result["content_sha256"])
         _get_review(
             result,
@@ -622,12 +616,6 @@ def _l1_review(
     _require(result["id"].split(".", 1)[0] == payload["trace_id"].split(".", 1)[0])
     _require(summary["execution_sha256"] == payload["execution_sha256"])
     _require(summary["trace_id"] == payload["trace_id"])
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    encoded = canonical_text(payload, ascii=False).encode("utf-8")
     _require(hashlib.sha256(encoded).hexdigest() == result["content_sha256"])
     _scoped_result(result, "reviews", accept_media_omission=accept_media_omission)

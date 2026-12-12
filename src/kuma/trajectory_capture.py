@@ -179,6 +179,22 @@ def prepare_submission(
     profile = validate_requirements(requirements, redact_sensitive=redact_sensitive)
     safe = json.loads(encode_review(bundle, redact_sensitive=redact_sensitive))
     if safe["task"] != profile["objective"] or safe["tools"] != profile["tools"]:
+        if redact_sensitive:
+            from .capture_privacy import redact_capture_json
+
+            projected, _ = redact_capture_json(
+                {"task": profile["objective"], "tools": profile["tools"]}
+            )
+            if projected == {"task": safe["task"], "tools": safe["tools"]}:
+                # The bundle only differs because default redaction removed an
+                # email, IPv4 address or home path that the requirements keep.
+                raise ValidationError(
+                    "Requirements objective or tool descriptions contain an email, "
+                    "IPv4 address or home-directory path that default redaction "
+                    "removes from the bundle; remove it from the requirements or "
+                    "pass redact_sensitive=False",
+                    code="requirements_pii",
+                )
         raise ValidationError(
             "Bundle task and tools must match the requirements revision"
         )

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from typing import Any
 
+from ._json_values import canonical_digest
 from .capture_privacy import redact_capture_json
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
@@ -23,15 +22,7 @@ ATIF_VERSIONS = tuple(f"ATIF-v1.{minor}" for minor in range(9))
 
 def _digest(value: Any) -> str:
     """Bind source content with finite canonical JSON while preserving integer precision."""
-    return hashlib.sha256(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode()
-    ).hexdigest()
+    return canonical_digest(value, ascii=False)
 
 
 @privacy_operation(LOCAL_WARNING)

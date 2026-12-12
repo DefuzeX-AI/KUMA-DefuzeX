@@ -7,10 +7,11 @@ import os
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from ..._json_values import plain_json
 from ...contracts import (
     CaptureComponent,
     CaptureStatus,
@@ -43,21 +44,6 @@ from ..trace import (
 from .diff import DiffResult, compare_snapshots
 from .logs import LogTracker, PreparedLogs
 from .snapshot import Snapshot, Snapshotter
-
-
-def _plain(value: Any) -> Any:
-    """Return JSON-compatible Evidence data without retaining mutable aliases."""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: _plain(getattr(value, field.name)) for field in fields(value)
-        }
-    if isinstance(value, Mapping):
-        return {str(key): _plain(child) for key, child in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(child) for child in value]
-    if isinstance(value, Path):
-        return value.as_posix()
-    return value
 
 
 def _failed_snapshot(root: Path) -> Snapshot:
@@ -660,16 +646,16 @@ class EvidenceCollector:
         record = {
             "input_id": input_id,
             "status": status,
-            "output": _plain(output),
+            "output": plain_json(output),
             "error": error,
-            "capture_status": _plain(summary.status),
-            "file_evidence": _plain(prepared_files.evidence),
+            "capture_status": plain_json(summary.status),
+            "file_evidence": plain_json(prepared_files.evidence),
             "local_diffs": (
                 {}
                 if prepared_files.result is None
                 else dict(prepared_files.result.local_diffs)
             ),
-            "logs": _plain(prepared_logs.segments),
+            "logs": plain_json(prepared_logs.segments),
             "missing": summary.missing,
             "dropped_count": summary.dropped_count,
             "extensions": extensions,
@@ -920,7 +906,16 @@ class EvidenceCollector:
         """
 
         if not self.upload_diff:
-            return result
+            # No diff is uploaded, but local_diffs still reach the local
+            # Submission record, so the same scanner must filter them here.
+            safe_local = {
+                path: text
+                for path, text in result.local_diffs.items()
+                if not scan_sensitive_text(text, location="file_diff")
+            }
+            if len(safe_local) == len(result.local_diffs):
+                return result
+            return DiffResult(evidence=result.evidence, local_diffs=safe_local)
         sensitive_paths = {
             change.path
             for change in result.evidence.changes

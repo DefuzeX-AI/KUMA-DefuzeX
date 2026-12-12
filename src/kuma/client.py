@@ -148,6 +148,7 @@ class KumaClient:
         repo_path: str = ".",
         storage_path: str | None = None,
         expected_trace_id: str | None = None,
+        retry: bool = False,
     ) -> dict[str, Any]:
         """Review one capture/trace or resume a known operation through native L1 v5.
 
@@ -181,6 +182,10 @@ class KumaClient:
             expected_trace_id: Optional original traces ID for UUID recovery only.
                 None relies on server operation binding. New requests automatically
                 bind the uploaded/given trace and reject this extra coordinate.
+            retry: Strict bool, default False. True selects one separately
+                billable retry. Repeat True to recover that same retry; by
+                default an identical request returns that stored failure. Not
+                allowed with an operation UUID or an explicit idempotency_key.
         Returns:
             Validated flattened completed/stopped v5 review. Completed is not Agent
             Pass; stopped/report-null is honest scope failure, not permission to retry.
@@ -221,6 +226,7 @@ class KumaClient:
             repo_path=repo_path,
             storage_path=storage_path,
             expected_trace_id=expected_trace_id,
+            retry=retry,
         )
 
     def __repr__(self) -> str:
@@ -278,14 +284,14 @@ class KumaClient:
                     refresh=True,
                 )
             return self._backend.json("GET", path)
+        # Legacy classes stay for compatibility, but keep the stable code,
+        # retryability and request ID, and remain catchable as the stable class.
         except AuthenticationError as exc:
-            raise KumaAuthenticationError(401, str(exc)) from None
+            raise KumaAuthenticationError.wrapping(401, exc) from None
         except PermissionDeniedError as exc:
-            raise KumaPermissionError(403, str(exc)) from None
-        except LimitExceededError:
-            raise KumaRateLimitError(
-                429, "The KUMA account quota has been exhausted."
-            ) from None
+            raise KumaPermissionError.wrapping(403, exc) from None
+        except LimitExceededError as exc:
+            raise KumaRateLimitError.wrapping(429, exc) from None
 
     def entitlements(self) -> Mapping[str, Any]:
         """Fetch public user, key-scope, subscription, and quota information.

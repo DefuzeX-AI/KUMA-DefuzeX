@@ -8,14 +8,14 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
+from ._file_lock import lock_file, unlock_file
+from ._json_values import canonical_text
 from .errors import ConfigurationError, ProviderError
 from .repository._case_file_directory import pinned_case_directory
 from .repository.case_artifact_io import _unique_object
 from .transport._request_files import (
     _PROCESS_LOCK,
-    _lock,
     _open_lock,
-    _unlock,
     atomic_write,
 )
 
@@ -123,11 +123,11 @@ def _transaction(path: Path):
         _metadata(lock_path)
         handle = _open_lock(path.parent, lock_path)
         try:
-            _lock(handle)
+            lock_file(handle, blocking=True)
             yield
         finally:
             try:
-                _unlock(handle)
+                unlock_file(handle)
             finally:
                 handle.close()
 
@@ -167,13 +167,7 @@ class ProgressFile:
         """
         failed = False
         try:
-            encoded = json.dumps(
-                value,
-                ensure_ascii=True,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode()
+            encoded = canonical_text(value, ascii=True).encode()
             if len(encoded) > MAX_PROGRESS_BYTES:
                 raise ValueError
             with _transaction(self.path):
