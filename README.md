@@ -19,30 +19,41 @@ requires a suitable key and can incur a Judge charge; capture does not start it
 automatically. Optional CaseGen and Run workflows remain available. KUMA does not
 run your Agent or expose private evaluation logic.
 
-
-## What you can do
-
-- Capture real execution, retain it locally, and explicitly review the same trace.
-- Optionally run repeatable Case-to-Judgment evaluations.
-- Use official services or custom Case and Judge Providers, including fully
-  local workflows.
-- Capture structured Evidence from results, file changes, logs, and optional
-  OpenTelemetry traces.
-- Select a versioned Strategy Group and describe the Agent with an Agent Profile.
-
 ## Install
 
-Requires Python 3.10 or newer:
+Python 3.10 or newer.
 
 ```bash
 python -m pip install --upgrade kuma-defuzex
 ```
 
-The package is `kuma-defuzex`; Python imports and the CLI use `kuma`.
+The package name is `kuma-defuzex`. Imports and the `kuma` command use `kuma`.
 
-## Capture normal execution (0.8.0)
+## Quick start
 
-Install the capture extra matching your Agent, then wrap its normal invocation:
+Confirm the install with the bundled example. No account, API key, Docker, or network:
+
+```bash
+kuma quickstart
+```
+
+```text
+Local check: PASS
+Score: 100/100
+Reason: Output exactly matched the published rule.
+```
+
+This checks the bundled example. To record your own agent, capture a trajectory.
+
+## Capture a trajectory
+
+<img src="docs/assets/kuma-calls-light.svg" width="1440" alt="Capture a run locally, inspect the trajectory and optionally request a hosted review.">
+
+For LangGraph, install the integration and wrap the call you already make. Use your own initialized `my_agent` and its original task.
+
+```bash
+python -m pip install "kuma-defuzex[capture-langgraph]"
+```
 
 ```python
 from kuma import capture
@@ -53,112 +64,69 @@ with capture(task, framework="langgraph", persist="local") as recorded:
 print(recorded.capture_id)
 ```
 
+For large LangGraph states with tables or images, check that the exported trace still contains model calls before requesting a review. The default capture can drop content at its size limit. See [#189](https://github.com/DefuzeX-AI/KUMA-DefuzeX/issues/189) and the [optional GenAI integration](docs/genai-capture.md).
+
+Alternatively, decorate the function you already call with `@capture(task, framework="langgraph", persist="local")`. Use one approach per run.
+
 KUMA saves observed content as a local plaintext artifact outside the workspace.
 Use `mask_spans` and `@block` to exclude selected content; built-in credential/PII
 filtering is not implicitly applied. Local capture and export need no login.
-In another process:
+
+Inspect the saved capture locally before uploading. Replace the ID with the one printed above.
 
 ```sh
 python -m kuma captures export cap_REPLACE_WITH_PRINTED_ID --output capture.json
+```
+
+## Review the captured trajectory
+
+Set `KUMA_API_KEY` with `sdk:observe` and `judge:run` for a local capture. Browser upload consent alone does not grant Judge access. Choose **one** of the following alternatives. Both explicitly allow original content to be sent for this operation. Only proceed after checking the capture.
+
+```sh
 python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
 ```
 
-Only explicit Judge needs `KUMA_API_KEY` and can settle the existing Judge fee.
-No hand-built ATIF or requirements file is needed for this flow. Preserve the same
-capture/rules/key after timeout. See the [capture guide](https://github.com/DefuzeX-AI/KUMA-DefuzeX/blob/main/docs/capture-lifecycle.md)
-for installation, supported integrations, task/tool rules, storage and honest gaps.
-
-Remote Judge still requires explicit original-content authorization. Browser
-`user_rules_v1` consent separately permits automatic upload; existing protected-only
-profiles must be reauthorized with `kuma login --new`. `persist="local"` prevents
-upload but does not disable local saving. Read the
-[privacy boundary](docs/capture-lifecycle.md#explicit-original-content).
-Previously redacted data cannot be recovered.
-
-## Review the captured trajectory (0.9.0)
-
-Set a KUMA credential with `sdk:observe` and `judge:run`. Browser upload consent
-alone is not Judge permission. One explicit entry accepts a local capture ID,
-an owned stored trace ID, or a known native L1 operation UUID (status-only recovery):
+Or continue in the same Python process after the capture block exits.
 
 ```python
 from kuma import KumaClient
 
-review = KumaClient(timeout=30).review(recorded.capture_id, redact_sensitive=False)
-# Already uploaded: review = client.review(trace_id, redact_sensitive=False)
-# Known native UUID: client.review(operation_id, redact_sensitive=False)
+client = KumaClient(timeout=30)
+review = client.review(recorded.capture_id, redact_sensitive=False)
 ```
 
-The call deliberately permits originals for this operation and may settle the
-configured Judge fee only for a completed validated review. Completed is not Agent
-Pass. Keep the same source, normalized budgets, raw/media modes and logical key
-after timeout; known UUID recovery never starts another review. No automatic paid
-Judge, fallback, new key, remote cancel or Agent rerun is introduced.
+A completed, validated review can incur the Judge fee. Completion alone does not mean the Agent passed. For an uploaded trace use its trace ID. After a timeout, keep the same source, key, limits and raw/media choices. A known native L1 operation UUID only checks status. `--retry` selects a separately billable attempt. See the [review guide](docs/trajectory-platform.md) and [capture privacy settings](docs/capture-lifecycle.md#explicit-original-content).
 
-0.9.0 is a minor update: the existing upgrade reminder does not install anything
-or interrupt work. Old APIs/signatures/default engines/keys remain supported.
-See [the single review contract](docs/trajectory-platform.md).
-
-## Quick start
-
-Run a deterministic local check without an account, API key, Docker, or network:
-
-```bash
-kuma quickstart
-```
-
-Successful output starts with:
-
-```text
-Local check: PASS
-Score: 100/100
-Reason: Output exactly matched the published rule.
-```
-
-This checks the bundled local example, not your Agent or the hosted Judge.
-To evaluate your Agent, follow the [SDK guide](docs/sdk-guide.md).
-
-For official Case generation, `create_run(..., difficulty="D1")` selects challenge
-count and intensity: D0 injects zero problems; D1 injects one obvious, low-intensity
-problem; D2 injects two subtler or composed problems requiring stronger recognition,
-recovery and verification. Necessary inputs and solvability must be preserved.
-`max_steps` remains the same upper bound; D2 does not add a step or change Judge
-severity. No measured failure rate is promised; the service builds the challenge.
-
-File tracking stays within `repo_path` and skips descendant junctions or other
-reparse points, reporting incomplete capture. An explicitly configured external
-`storage_path` remains supported and does not expand the file tracking boundary.
-
-## Next steps
-
-- [Use OpenAI convenience clients](docs/openai-capture.md) with explicit task capture; no automatic Judge.
-- [Browser login and capture upload](docs/browser-login.md): optional native-vault authorization, explicit content-scope consent and recovery.
-- [GenAI integrations](docs/genai-capture.md): opt-in OpenAI, LangChain/LangGraph and bounded Anthropic support; existing OpenInference remains available.
-- [Run an official evaluation](docs/sdk-guide.md) with the full Case and Judge workflow.
-- [Observe an Agent locally](docs/observation.md) without a Case, Judge, or
-  automatic upload.
-- [Connect a Java Agent](examples/java_agent/README.md) and capture observed model
-  and tool calls with the official Java OpenTelemetry exporter.
-- [Try the full-stack example](examples/full_stack/README.md) with KUMA and
-  mini-SWE-agent in Docker. It may use service credit and model budget.
-
-## Documentation
-
-[SDK guide](docs/sdk-guide.md) · [Python API reference](docs/api-reference.md) ·
-[Versions and releases](docs/releases.md) · [Detailed Judge assessment](docs/judge-assessment.md)
-
-## Project
-
-[Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
-
-## Optional CaseGen
+## Optional: generate cases
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kuma-workflow-dark.svg">
-  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="KUMA workflow: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Optional local observation does not use Case or Judge.">
+  <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="Optional case generation: generate a Case, run your Agent for each Input while capturing evidence, then evaluate the full run with Judge. Observe-only mode does not use a Case or Judge.">
 </picture>
 
-Optional CaseGen workflow; not required to capture and review an Agent you already run.
+For repeatable tests, generate a Case with KUMA and pass each Input to your Agent. Difficulty levels
+and file tracking are in the [SDK guide](docs/sdk-guide.md).
+
+## Next steps
+
+| You want to | Start here |
+| --- | --- |
+| [Local capture](docs/observation.md) | [Masking and upload consent](docs/capture-lifecycle.md) · [Browser login](docs/browser-login.md) |
+| Wrap LangGraph, LangChain, OpenAI, or Anthropic | [GenAI integrations](docs/genai-capture.md) |
+| Wrap an OpenAI client only | [OpenAI capture](docs/openai-capture.md) |
+| Connect a Java agent and record its trajectory | [Java example](examples/java_agent/README.md) |
+| Upload and judge a trajectory you already have | [Trajectory platform](docs/trajectory-platform.md) |
+| Read a Judge report | [Judge assessment](docs/judge-assessment.md) |
+| Read the API | [Python API reference](docs/api-reference.md) |
+| Let KUMA generate cases | [SDK guide](docs/sdk-guide.md) |
+| See what changed | [Releases](docs/releases.md) |
+| Run mini-SWE-agent in Docker | [Full-stack example](examples/full_stack/README.md). This can spend service credit and model budget. |
+
+## Project
+
+Report vulnerabilities through [Security](SECURITY.md).
+Contribution workflow: [Contributing](CONTRIBUTING.md).
+[Apache License 2.0](LICENSE).
 
 ## Compatibility and historical reference
 

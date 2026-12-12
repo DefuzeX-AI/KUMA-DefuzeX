@@ -107,6 +107,23 @@ This page documents the stable user-facing Python entry points. Types, defaults,
 ranges, side effects, and failure behavior match the current implementation.
 KUMA uses keyword-only arguments for its main APIs so call sites remain readable.
 
+### Which calls need a key?
+
+| Call | KUMA authorization |
+| --- | --- |
+| Local `capture`, `@capture`, `observe`, `export_capture`, `list_captures` | None for local work |
+| `KumaClient.review` / `kuma review` with a local capture | `sdk:observe` and `judge:run` |
+| Review an owned trace or check an existing native review UUID | `judge:run` |
+| `TrajectoryClient.upload_atif` | `sdk:observe` |
+| `judge_capture` / `kuma captures judge` on a local capture | `sdk:observe` and `judge:run` |
+| `TrajectoryClient.evaluate` on an uploaded trace | `judge:run` |
+| `create_run` with official providers | A key with the scopes for the selected services |
+| `create_run` with local providers and `judge=False` | None for local work |
+
+Use `KUMA_API_KEY` or pass `api_key` to `KumaClient`. Browser login grants
+upload access without `judge:run`. Local capture never starts a paid review.
+A completed, validated review can incur the configured Judge fee.
+
 ### Normal execution capture (0.5.0)
 
 `capture(task, ...)` binds the original task before normal Agent execution and automatically
