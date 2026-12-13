@@ -392,6 +392,15 @@ CAPTURE_TRAJECTORY_APIS = (
         )
         for name in ("start_review", "review_status", "wait_review")
     ),
+    *(
+        PublicApi(
+            name,
+            "src/kuma/trajectory_events.py",
+            name,
+            check_signature_values=True,
+        )
+        for name in ("tool_call", "tool_result", "turn_finished")
+    ),
     PublicApi(
         "prepare_review",
         "src/kuma/trajectory.py",
@@ -809,6 +818,7 @@ def _validate_capture_trajectory_inventory() -> list[str]:
         "capture",
         "capture_atif",
         "trajectory",
+        "trajectory_events",
         "trajectory_client",
         "trajectory_capture",
         "trajectory_atif",
