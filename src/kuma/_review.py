@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from typing import Any
 
@@ -232,3 +233,43 @@ def _explain_retry(error: KumaError, retry: bool) -> None:
     else:
         error.args = (hint,)
     error.details = FrozenMap({**error.details, "retry_available": not retry})
+
+
+_STOP_GUIDANCE = {
+    "review_call_limit": "The review reached its model call limit. Try a shorter trace.",
+    "review_timeout": "The overall review deadline expired. Try a shorter trace.",
+    "review_input_limit": "The review exceeded its input budget. Reduce the trace size.",
+    "unsupported_inline_media": "Inline media blocked this review. Remove attachments or allow text-only review.",
+    "no_reviewable_text": "No reviewable text remained. Include messages, tool results or captions.",
+    "media_projection_limit": "The media structure exceeded processing limits. Reduce attachments or nesting.",
+    "media_scan_limit": "The media scan exceeded its safety budget. Split the trace or remove embedded media.",
+    "media_projection_unsafe": "Media could not be safely separated from text. Put captions in separate fields.",
+    "model_unavailable": "The model could not provide a usable result. Try again later or contact support.",
+    "model_timeout": "The review model did not respond in time. Consider a new review later.",
+}
+
+
+def notify_review(result):
+    """Explain a validated terminal outcome without logging evidence or changing billing."""
+    try:
+        if result["review_status"] == "stopped":
+            reason = result.get("reason")
+            if reason not in _STOP_GUIDANCE:
+                return
+            message = (
+                f"Review stopped [{reason}]. {_STOP_GUIDANCE[reason]} "
+                "No report was generated and no review fee was charged. "
+                "A new review may be billed separately."
+            )
+        elif media := result["coverage"].get("media_omission"):
+            count = len(media["omissions"])
+            message = (
+                "Report ready. Only text and structure were reviewed. "
+                f"Media regions omitted: {count}. See coverage.media_omission.omissions."
+            )
+        else:
+            return
+        logging.getLogger("kuma.review").warning("%s", message)
+    except Exception:
+        # A broken application log handler must never invalidate a paid result.
+        return

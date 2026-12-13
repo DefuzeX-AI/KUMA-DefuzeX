@@ -212,9 +212,9 @@ class KumaClient:
             Originals may be stored privately and sent to the Judge model; logs and
             errors never expose them. No provider credential or server schema is added.
         """
-        from ._review import perform_review
+        from ._review import notify_review, perform_review
 
-        return perform_review(
+        result = perform_review(
             self,
             source,
             requirements=requirements,
@@ -228,6 +228,8 @@ class KumaClient:
             expected_trace_id=expected_trace_id,
             retry=retry,
         )
+        notify_review(result)
+        return result
 
     def __repr__(self) -> str:
         """Return a credential-safe diagnostic representation.

@@ -6,6 +6,12 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.9.2 release notes
+
+- `kuma review` and `KumaClient.review` explain why a review stopped and how to proceed. No report or review charge applies to a stopped review. Starting a new review may incur a separate fee.
+- Reports limited to text and structure now include a warning with the number of omitted media regions.
+- Diagnostics use the `kuma.review` logger (stderr by default). The result JSON, exit codes, review keys and retry behavior are unchanged.
+
 ## 0.9.1 release notes
 
 Bug fixes plus one additive option (`retry`); no existing signature changes.
