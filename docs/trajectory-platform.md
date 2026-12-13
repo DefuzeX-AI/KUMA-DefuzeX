@@ -6,6 +6,13 @@
 `KumaClient.review(source, ...)` / `kuma review SOURCE --output PATH`.
 They always use native L1 v5; do not select an engine or manually orchestrate start/poll.
 
+Since 0.9.2, the recommended Python and CLI
+entry points log a warning through `kuma.review` (stderr by default) for a
+stopped review or a completed report with omitted media. Check `reason` for
+the stop code and `coverage.media_omission.omissions` for omitted ranges.
+A stopped review has no report or review charge. A fresh review can incur a
+separate fee. No automatic retry, JSON changes or exit code changes.
+
 ```python
 from kuma import KumaClient
 
