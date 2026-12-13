@@ -231,6 +231,10 @@ The original capture is never changed. Agent name/version are caller declaration
 not identities inferred from the model. No synthetic session, reasoning, token/cost
 totals, completion outcome or tool success is added. `prepare_atif` and explicit
 `KumaClient.trajectory().upload_atif` can consume the result under their existing limits.
+Both reject ATIF whose nodes lack nonblank `agent.name` and `agent.version` (≤200);
+hand-written ATIF with `agent: {}` fails before upload. KUMA never invents defaults
+or guesses identity from titles, model names or span labels—declare them via
+`capture_to_atif(agent_name=..., agent_version=...)` or an equivalent explicit API.
 
 - One retained model invocation becomes one step, not one step per span. Workflow
   containers and repeated input histories are not replayed as new activity.

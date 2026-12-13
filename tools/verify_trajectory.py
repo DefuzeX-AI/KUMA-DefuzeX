@@ -480,6 +480,45 @@ class TrajectoryProtocolTests(unittest.TestCase):
                 self.assertEqual(bundle["events"][0]["record"]["session_id"], session)
                 self.assertNotIn("trajectory_id_origin", bundle["events"][0])
 
+    def test_atif_requires_declared_agent_name_and_version(self):
+        message = (
+            "Declare Agent name and version as nonblank strings up to 200 characters"
+        )
+        invalid = (
+            {},
+            {"name": "", "version": "1"},
+            {"name": "   ", "version": "1"},
+            {"name": "Agent", "version": ""},
+            {"name": "Agent", "version": "   "},
+            {"name": "A" * 201, "version": "1"},
+            {"name": "Agent", "version": "1" * 201},
+            {"name": "Agent"},
+            {"version": "1"},
+            {"name": 1, "version": "1"},
+            {"name": "Agent", "version": 1},
+        )
+        for agent in invalid:
+            source = {
+                "schema_version": "ATIF-v1.8",
+                "agent": agent,
+                "steps": [{"step_id": 1, "source": "user", "message": "Recorded."}],
+            }
+            with self.subTest(agent=agent), self.assertRaises(ValidationError) as raised:
+                prepare_atif(profile()["objective"], source)
+            self.assertEqual(str(raised.exception), message)
+        nested = self.source()
+        nested["subagent_trajectories"][0]["agent"] = {}
+        with self.assertRaises(ValidationError) as raised:
+            prepare_atif(profile()["objective"], nested)
+        self.assertEqual(str(raised.exception), message)
+        accepted = {
+            "schema_version": "ATIF-v1.8",
+            "agent": {"name": "Declared", "version": "build-1"},
+            "steps": [{"step_id": 1, "source": "user", "message": "Recorded."}],
+        }
+        bundle = prepare_atif(profile()["objective"], accepted)
+        self.assertEqual(bundle["events"][0]["record"]["agent"]["name"], "Declared")
+
     def test_one_key_covers_upload_and_explicit_same_key_review_requests(self):
         capture = receipt("traces")
         reviewed = review_payload(capture["id"])

@@ -140,6 +140,7 @@ unchanged. See [release notes](docs/releases.md).
 
 From 0.4.0, review an existing trace without generating Cases or rerunning the Agent.
 Set `KUMA_API_KEY` with `sdk:observe` and `judge:run`; no model or storage key is needed.
+ATIF must declare nonblank `agent.name` and `agent.version` (use `capture_to_atif`).
 
 ```python
 from kuma import KumaClient

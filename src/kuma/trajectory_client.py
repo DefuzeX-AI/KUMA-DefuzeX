@@ -587,6 +587,9 @@ class TrajectoryClient(_AsyncReviews):
 
         Args:
             document: ATIF 1.0..1.8 source JSON; original recorded metadata is preserved.
+                Every node must declare nonblank agent.name and agent.version (≤200);
+                prepare_atif rejects missing declarations before HTTP. Prefer
+                capture_to_atif for caller declarations; never invent defaults.
                 Versions before 1.7 require a recorded string session_id; references
                 remain inert and are never upgraded or resolved.
                 Optional root IDs and 1.7/1.8 sessions retain absence/null. Missing root IDs or

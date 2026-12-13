@@ -284,13 +284,18 @@ complete validated profile described above; optional labels have the same bounds
 It returns the normal trace receipt, requires `sdk:observe`, and does not call Judge or execute
 an Agent. Invalid input raises `ValidationError` before transport; network errors use the normal
 Kuma error categories. Caller objects remain unchanged. Only the existing Kuma key is needed.
+Every ATIF node must declare nonblank `agent.name` and `agent.version` (≤200). Prefer
+`capture_to_atif(agent_name=..., agent_version=...)`; KUMA never invents defaults or
+guesses from titles/model names. Outer `agent_version` on upload remains a separate ≤80
+summary label and does not satisfy the ATIF root declaration.
 
 For local-only preparation, use `kuma.trajectory_atif.prepare_atif(task, document,
 sample="trajectory", tools=None, limitations=())`, then `prepare_submission`. `task` is the
 actual scope (1–12,000 characters); `sample` is a nonblank label of at most 200 characters.
 `tools` has the catalog semantics above. `limitations` is a list/tuple of at most 32 known gaps;
 format notes use remaining slots. The helper returns a detached v1 bundle, performs no I/O,
-redacts recognized sensitive patterns and raises `ValidationError` for invalid/oversized input.
+redacts recognized sensitive patterns and raises `ValidationError` for invalid/oversized input
+or missing Agent name/version declarations.
 
 Full trajectory metadata and original steps are retained as portable records, including nested
 subagents, unknown fields and exact JSON integers. Root `trajectory_id` may be absent or null.

@@ -90,6 +90,20 @@ class CaptureAtifConformance(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.convert()
 
+    def test_caller_must_declare_agent_identity(self):
+        message = (
+            "Declare Agent name and version as nonblank strings up to 200 characters"
+        )
+        for kwargs in (
+            {"agent_name": "", "agent_version": "1"},
+            {"agent_name": "Agent", "agent_version": ""},
+            {"agent_name": "   ", "agent_version": "1"},
+            {"agent_name": "A" * 201, "agent_version": "1"},
+        ):
+            with self.subTest(**kwargs), self.assertRaises(ValidationError) as raised:
+                capture_to_atif(self.source, **kwargs)
+            self.assertEqual(str(raised.exception), message)
+
     def test_privacy_and_explicit_raw_warning(self):
         secret = "Bearer " + "synthetic-private-token-1234567890"
         model = next(

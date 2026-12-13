@@ -138,6 +138,7 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
 从 0.4.0 起，直接提交已有轨迹和原始任务要求，不用生成 Case 或重新运行 Agent。
 设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；
 不需要 DeepSeek、OpenRouter 或数据库 Key。
+ATIF 必须声明非空的 `agent.name` 与 `agent.version`（可用 `capture_to_atif`）。
 
 ```python
 from kuma import KumaClient

@@ -33,10 +33,12 @@ def atif_events(
 
     Args:
         document: Caller-owned ATIF 1.0..1.8 JSON with optional root IDs,
-            ordered steps and optional nested subagent_trajectories. Embedded
-            child IDs must be nonempty and unique within their parent's list.
-            Versions 1.0..1.6 require recorded string session_id; 1.7/1.8 also
-            permit absence/null. Legacy session-only references remain inert data.
+            ordered steps and optional nested subagent_trajectories. Every node
+            must declare nonblank agent.name and agent.version (≤200); never
+            inferred from titles or model names. Embedded child IDs must be
+            nonempty and unique within their parent's list. Versions 1.0..1.6
+            require recorded string session_id; 1.7/1.8 also permit absence/null.
+            Legacy session-only references remain inert data.
         redact_sensitive: Strict bool, default True. False retains original recorded
             values after warning; source hashes bind exactly that representation.
     Returns:
@@ -158,6 +160,8 @@ def _node(node: Any, *, embedded: bool) -> None:
     The partitioner's layout pass supplies embedded=True only for actual children.
     Optional IDs retain absence/null; trajectory IDs must be bounded nonblank text.
     Session metadata retains any recorded string, including empty/whitespace text.
+    Each node requires caller-declared agent.name and agent.version as nonblank
+    strings up to 200 characters; titles, model names and spans are never guessed.
     Known 1.0..1.8 metadata and unique positive integer steps are required;
     pre-1.7 nodes require recorded string sessions, never inferred from parents.
     Raises safe ValidationError on malformed source, with no mutation or I/O.
@@ -175,11 +179,20 @@ def _node(node: Any, *, embedded: bool) -> None:
     ):
         raise ValidationError("ATIF trajectory ID is invalid or missing on a child")
     session = node.get("session_id")
-    if not isinstance(node.get("agent"), dict) or (
+    agent = node.get("agent")
+    if not isinstance(agent, dict) or (
         (session is not None or node["schema_version"] in ATIF_VERSIONS[:7])
         and not isinstance(session, str)
     ):
         raise ValidationError("ATIF agent or optional session metadata is invalid")
+    name, version = agent.get("name"), agent.get("version")
+    if any(
+        not isinstance(value, str) or not value.strip() or len(value) > 200
+        for value in (name, version)
+    ):
+        raise ValidationError(
+            "Declare Agent name and version as nonblank strings up to 200 characters"
+        )
     steps, children = node.get("steps"), node.get("subagent_trajectories")
     if (
         not isinstance(steps, list)
@@ -222,7 +235,10 @@ def prepare_atif(
     Args:
         task: Actual caller-provided task/review scope, 1..12000 characters; never inferred.
         document: ATIF 1.0..1.8 source object, bounded by existing four-MiB/depth-32 preparation.
-            Pre-1.7 sessions must be recorded strings; references are not resolved or migrated.
+            Each node must declare nonblank agent.name and agent.version (≤200);
+            missing declarations raise before bundle assembly. Prefer capture_to_atif
+            for caller declarations. Pre-1.7 sessions must be recorded strings;
+            references are not resolved or migrated.
         sample: Nonblank review label up to 200 characters, default trajectory.
         tools: Actual declared tools, None for unknown, empty list for explicitly no tools.
         limitations: Up to 32 caller-known capture limits. Format notes use remaining slots;
