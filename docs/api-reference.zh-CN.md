@@ -1137,6 +1137,90 @@ Upload existing ATIF without collecting or executing an Agent.
 
 
 
+#### Explicit native v1 events (0.10.0)
+
+Import these functions from `kuma.trajectory`. Added in 0.10.0.
+They construct dictionaries for existing
+`prepare_review(..., events)`; they neither collect/execute an Agent nor upload
+anything. Map your own fields explicitly; no vendor names or aliases are guessed.
+
+#### tool_call
+
+<!-- api-parameters:tool_call:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `tool` | str | Required | Explicit nonblank recorded tool name, preserved exactly, never inferred. |
+| `arguments` | dict[str, Any] | Required | Complete recorded JSON object; strings are not parsed and missing arguments are not fabricated. |
+| `turn_id` | str \| None | `None` | Optional nonblank recorded turn coordinate; None omits this field. |
+| `request_id` | str \| None | `None` | Optional nonblank recorded request coordinate; None omits this field. |
+| `tool_call_id` | str \| None | `None` | Optional nonblank recorded call coordinate; None omits this field. |
+
+<!-- api-parameters:tool_call:end -->
+
+**Returns:** Detached `{"event":"tool_call","tool":...,"arguments":...}` plus supplied IDs.
+**Raises:** ValidationError for invalid text/types, nonfinite/cyclic/unsupported
+JSON or the existing 32-level/4 MiB event bound; no source value is echoed.
+**Preconditions:** The caller supplies actual observations, not invented defaults.
+**Postconditions:** No input container is shared and no result/success is inferred.
+**Side Effects:** None; no tool/model/Agent, logger, filesystem or network.
+**Security/Privacy:** No scan/redaction happens during construction. Prepare the
+full bundle using the existing per-operation privacy policy before any explicit egress.
+
+#### tool_result
+
+<!-- api-parameters:tool_result:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `tool` | str | Required | Required nonblank recorded tool name; not guessed from another event. |
+| `result` | JSONValue \| EllipsisType | `...` | Omit when output was not recorded. Explicit None retains a present JSON null, not proof of complete/successful output. A summary does not belong here. |
+| `output_excerpt` | str \| None | `None` | Nonblank partial output only; never copied to result and mutually exclusive with supplied result. |
+| `ok` | bool \| EllipsisType | `...` | Omitted means unknown; only literal True/False are accepted when supplied, not null/0/1/string. |
+| `error_code` | str \| None | `None` | Optional nonblank observed error category, not provider text or credentials; None omits it. |
+| `turn_id` | str \| None | `None` | Optional nonblank recorded turn coordinate; no automatic assignment. |
+| `request_id` | str \| None | `None` | Optional nonblank recorded request coordinate; no automatic assignment. |
+| `tool_call_id` | str \| None | `None` | Optional nonblank recorded call coordinate; no automatic assignment. |
+
+<!-- api-parameters:tool_result:end -->
+
+`JSONValue` means a plain JSON object/array/string/finite number/bool/null.
+The ellipsis default distinguishes absence from an observed null; normally omit
+the keyword rather than passing the sentinel. Both output fields can be absent
+for an error-only/unrecorded-output event. An `ok=True` declaration with an excerpt
+does not turn that partial evidence into a complete result.
+
+**Returns:** Detached `event="tool_result"` dict containing only supplied standard fields.
+**Raises:** ValidationError for conflicting outputs, wrong types, blank text or
+existing finite-JSON/depth/4MiB bounds; caller values are not included in diagnostics.
+**Preconditions:** Fields are explicitly mapped recorded facts, not a success prediction.
+**Postconditions:** Full/non-null, present-null, partial and absent output remain distinct;
+no alias translation, fabricated body, inferred association or truncation.
+**Side Effects:** None; no tool execution, collection, storage, upload or Judge.
+**Security/Privacy:** Content is not silently redacted twice. Existing preparation
+and explicit remote privacy/consent controls remain mandatory and unchanged.
+
+#### turn_finished
+
+<!-- api-parameters:turn_finished:start -->
+
+| Argument | Type | Required/default | What it does and when to use it |
+| --- | --- | --- | --- |
+| `terminal_state` | Literal['COMPLETED', 'FAILED'] | Required | Exact observed terminal declaration, no default, coercion or inference from a tool result. |
+| `terminal_error_code` | str \| None | `None` | Optional nonblank observed terminal error category; None omits it, never include secrets. |
+| `turn_id` | str \| None | `None` | Optional nonblank recorded turn coordinate, not an inferred task grouping. |
+
+<!-- api-parameters:turn_finished:end -->
+
+**Returns:** Detached `event="turn_finished"` dict with only the supplied declaration.
+**Raises:** ValidationError for unknown state, wrong types, blank fields or bounds.
+**Preconditions:** The caller actually observed a terminal state and turn boundary.
+**Postconditions:** COMPLETED is not a Judge outcome or proof of task success;
+conflicting recorded declarations are not silently repaired or discarded.
+**Side Effects:** None; no Agent/tool execution, persistence, network or paid review.
+**Security/Privacy:** Does not grant upload permission or bypass the unchanged
+prepare/encode/submission privacy and total-bundle admission controls.
+
 #### prepare_review
 
 Detach and redact existing task/tool/event records for local Core review.

@@ -6,6 +6,18 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.10.0 release notes
+
+- Add explicit `kuma.trajectory.tool_call`, `tool_result`, and `turn_finished`
+  constructors for the existing v1 bundle.events contract. Callers map their own
+  fields; no vendor adaptation, registry or tool execution is introduced.
+- Missing optional status is not success. Full, partial and null/absent tool
+  outputs remain distinct; terminal declarations are not a Judge verdict.
+- Preparation, privacy, old custom events, hashes, capture/ATIF and all 0.9.2 APIs
+  retain their original behavior. Constructors do not sanitize twice or authorize
+  upload; existing preparation and explicit egress/fee controls remain mandatory.
+- This minor version uses the existing upgrade reminder, not automatic install.
+
 ## 0.9.2 release notes
 
 - `kuma review` and `KumaClient.review` explain why a review stopped and how to proceed. No report or review charge applies to a stopped review. Starting a new review may incur a separate fee.

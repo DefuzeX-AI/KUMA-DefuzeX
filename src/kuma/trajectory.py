@@ -9,6 +9,7 @@ from ._json_values import canonical_text
 from .capture_privacy import redact_capture_json
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
+from .trajectory_events import tool_call, tool_result, turn_finished
 from .trajectory_privacy import LOCAL_WARNING, privacy_operation
 
 SCHEMA_VERSION = "kuma.trajectory_review_bundle.v1"
@@ -176,4 +177,11 @@ def encode_review(bundle: Mapping[str, Any], *, redact_sensitive: bool = True) -
     return _canonical(safe)
 
 
-__all__ = ["SCHEMA_VERSION", "encode_review", "prepare_review"]
+__all__ = [
+    "SCHEMA_VERSION",
+    "encode_review",
+    "prepare_review",
+    "tool_call",
+    "tool_result",
+    "turn_finished",
+]

@@ -47,6 +47,48 @@ time and does not change the client's per-HTTP timeout. Unknown acceptance never
 fabricates a UUID. Same-input/key explicit re-entry uses existing durable recovery;
 changing keys can charge another review. No new sidecar/state platform is created.
 
+## Explicitly map native events (0.10.0)
+
+These helpers are available in 0.10.0. There is no new
+bundle schema, client adapter or event registry. Choose your own explicit field
+mapping; the SDK never guesses aliases or copies a summary into a full result:
+
+```python
+from kuma.trajectory import tool_call, tool_result, turn_finished
+
+# These dictionaries stand for observations exported by your own application.
+recorded_call = {"implementation_name": "inspect", "payload": {"object": "building"}}
+recorded_summary = {"brief_text": "Only the first returned row was captured."}
+events = [
+    tool_call(recorded_call["implementation_name"], recorded_call["payload"], tool_call_id="recorded-call-1"),
+    tool_result("inspect", output_excerpt=recorded_summary["brief_text"], tool_call_id="recorded-call-1"),
+    turn_finished("COMPLETED", turn_id="recorded-turn-1"),
+]
+```
+
+Supply real IDs only when recorded. No identity, arguments, `ok` or terminal state
+is inferred. Tool-call arguments must be a plain JSON object. A supplied `ok`
+must be strict bool; omission is unknown, not True. Choose at most one of complete
+`result` or nonblank partial `output_excerpt`. An observed `result=None` remains
+present-null, not complete-output or task-success evidence. Error-only observations
+can omit output entirely. COMPLETED/FAILED are recorded execution declarations,
+not a Judge verdict; subsequent activity or conflicting data is not repaired.
+
+Construction copies finite JSON locally under existing 32-level/4 MiB bounds and
+does not execute, log, scan, redact, store or upload anything. Always pass the
+events through existing `prepare_review` and `prepare_submission`; use the same
+explicit per-operation privacy choice there when retaining originals. This avoids
+introducing another hidden sanitizer or remote permission. Aggregate bundle bounds
+still apply even when an individual event fits. Legacy custom events, old prepared
+bytes/hashes, capture and ATIF imports keep their original paths.
+
+For a shortest complete offline submission, run
+`python examples/standard_trajectory_events.py` from the repository root.
+It prints only schema and event count, runs no Agent/tool/model, and never uploads.
+Its optional network comments are separate caller actions with existing scopes,
+raw/media choices and possible Judge fees. See the
+[constructor parameter reference](api-reference.md#explicit-native-v1-events-0100).
+
 ## Short local-to-review workflow
 
 ```python
