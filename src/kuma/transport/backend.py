@@ -37,6 +37,7 @@ from ..errors import (
 from ..evidence.runtime_contract import CASEGEN_EVIDENCE_CAPABILITY_ORDER
 from ..runtime import is_running_in_docker
 from ..updates import schedule_update_check
+from ._judge_pricing import EXPECTED_CREDITS_HEADER, announce_prices, multipart_prices
 from .error_details import (
     ADMISSION_RULES,
     field_error_message,
@@ -1413,6 +1414,7 @@ class BackendClient:
         client_request_id: str | None = None,
         deadline: float | None = None,
         expected_status: int | None = None,
+        judge_expected_credits: str | None = None,
     ) -> Mapping[str, Any]:
         """Execute a bounded public request under the SDK retry/deadline policy.
 
@@ -1428,6 +1430,8 @@ class BackendClient:
                 polling; ``None`` uses only the per-attempt timeout.
             expected_status: Optional exact successful status required by the
                 asynchronous operation contract.
+            judge_expected_credits: Internal numeric official-Judge estimate;
+                excluded from request bodies, keys and recovery hashes.
 
         Returns:
             Validated public JSON mapping from the first successful attempt.
@@ -1471,6 +1475,8 @@ class BackendClient:
             idempotency_key=idempotency_key,
             client_request_id=client_request_id,
         )
+        if judge_expected_credits is not None:
+            headers[EXPECTED_CREDITS_HEADER] = judge_expected_credits
         if method == "GET" and path == "/sdk/judge/config/":
             # Reuse the deployed negotiation; only advertised redaction is sent.
             headers["X-Kuma-Evidence-Redaction"] = "1"
@@ -1617,13 +1623,18 @@ class BackendClient:
             body, boundary, and idempotency key.
 
         Side Effects:
-            Performs bounded public Backend upload through :meth:`_send`.
+            For official Judge only, prints numeric Evidence byte/Credit estimates
+            and total to stderr before upload, then sends the checked expectation
+            header. Polling does not quote a new task; replay retains its original
+            charge. Performs bounded public Backend upload through :meth:`_send`.
 
         Security/Privacy:
             This boundary never contacts Core directly and must receive only the
             already allowlisted public Evidence representation.
         """
         content_type, body = encode_multipart(fields, parts)
+        prices = multipart_prices(path, fields, parts)
+        expected_credits = announce_prices(prices)
         return self._send(
             "POST",
             path,
@@ -1633,6 +1644,7 @@ class BackendClient:
             client_request_id=client_request_id,
             deadline=_deadline,
             expected_status=_expected_status,
+            judge_expected_credits=expected_credits,
         )
 
 

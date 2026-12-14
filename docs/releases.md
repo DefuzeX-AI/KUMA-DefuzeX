@@ -6,6 +6,20 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.0 candidate
+
+- Official Case/Run Judge Evidence is quoted in compact normalized UTF-8 JSON
+  tiers: 1–100,000 bytes1 Credit; 100,001–200,000 bytes2; 200,001–300,000 bytes3;
+  larger tasks4 Credits capped. The server independently computes the price.
+- Before submitting, stderr shows item bytes/prices and batch total; the optional
+  expected-Credits header does not change Evidence, request hashes or old keys.
+  Successful tasks settle once; failed tasks release and internal retries are
+  free. Replays preserve original accepted pricing, including old reservations.
+- Trajectory review, CaseGen, relay and custom local Judge are unchanged.
+- Add bilingual [custom-Agent integration](custom-agent.md) with an offline
+  executable example. Existing APIs remain compatible. Minor update reminders
+  do not automatically install or interrupt work. Candidate, not published yet.
+
 ## 0.10.0 release notes
 
 - Add explicit `kuma.trajectory.tool_call`, `tool_result`, and `turn_finished`

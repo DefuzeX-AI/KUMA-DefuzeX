@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +29,7 @@ from kuma.evidence.runtime_contract import (
 )
 from kuma.evidence.trace import TraceEvidenceCapture, TraceEvidenceLimits
 from kuma.evidence.trace_mapping import json_size
+from kuma.transport._judge_pricing import evidence_price, multipart_prices
 from kuma.transport.backend import BackendClient, UploadPart, encode_multipart
 
 _MIB = 1024 * 1024
@@ -282,6 +286,78 @@ class EvidenceCapacityTests(unittest.TestCase):
                 idempotency_key="idem-capacity",
             )
         self.assertEqual(calls, [])
+
+
+class JudgePricingTests(unittest.TestCase):
+    """Keep published numeric pricing controls runnable without private tests."""
+
+    def test_independent_boundaries_include_unicode_and_escaping(self):
+        vectors = json.loads(
+            (Path(__file__).parent / "fixtures/judge-pricing-bounds.json").read_text()
+        )
+        self.assertEqual(len(vectors), 20)
+        for vector in vectors:
+            count = vector["items"]
+            items = [
+                dict(
+                    name=f"item-{i}.txt",
+                    content='测🙂"\\\r\n',
+                    media_type="text/plain",
+                    source="raw_log",
+                )
+                for i in range(count)
+            ]
+
+            def encoded(items=items):
+                return json.dumps(
+                    items, ensure_ascii=False, separators=(",", ":")
+                ).encode()
+
+            fill = vector["bytes"] - len(encoded())
+            for i, item in enumerate(items):
+                item["content"] += "a" * (fill // count + int(i < fill % count))
+            with self.subTest(size=vector["bytes"], count=count):
+                self.assertEqual(
+                    hashlib.sha256(encoded()).hexdigest(), vector["sha256"]
+                )
+                self.assertEqual(
+                    evidence_price(items), (vector["bytes"], vector["credits"])
+                )
+
+    def test_all_judge_posts_quote_without_changing_body_or_key(self):
+        calls = []
+        client = BackendClient(
+            "dfx_synthetic", transport=lambda *args: calls.append(args) or {"ok": True}
+        )
+        parts = [UploadPart("logs", "run.txt", "text/plain", b"a" * 100000)]
+        for path in ("/sdk/judge/", "/sdk/v2/judge/"):
+            stderr, stdout = io.StringIO(), io.StringIO()
+            with redirect_stderr(stderr), redirect_stdout(stdout):
+                client.multipart(path, {}, parts, idempotency_key="same-original-key")
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("credits=2 if newly accepted", stderr.getvalue())
+            self.assertIn(
+                "same-key replay keeps its original charge", stderr.getvalue()
+            )
+            self.assertEqual(calls[-1][2]["X-Kuma-Judge-Expected-Credits"], "2")
+            self.assertEqual(calls[-1][2]["Idempotency-Key"], "same-original-key")
+            self.assertIn(parts[0].data, calls[-1][3])
+        self.assertEqual(multipart_prices("/sdk/v2/cases/generate/", {}, parts), ())
+
+    def test_batch_item_order_and_case_exclusion(self):
+        parts = [
+            UploadPart("big", "big.txt", "text/plain", b"a" * 300000),
+            UploadPart("small", "small.txt", "text/plain", b"b"),
+            UploadPart("case", "case.json", "application/json", b"c" * 500000),
+        ]
+        fields = {
+            "batch": json.dumps(
+                {"items": [{"log_parts": ["small"]}, {"log_parts": ["big"]}]}
+            )
+        }
+        prices = multipart_prices("/sdk/judge/batch/", fields, parts)
+        self.assertEqual([credits for _, credits in prices], [1, 4])
+        self.assertEqual(sum(credits for _, credits in prices), 5)
 
 
 if __name__ == "__main__":
