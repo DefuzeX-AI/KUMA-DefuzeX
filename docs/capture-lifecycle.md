@@ -1,5 +1,33 @@
 # Capture normal Agent execution, export, then Judge
 
+## Unreleased identity and run grouping follow-up
+
+`capture(task, run_name="nightly-1", persist="local")` supports with, async with
+and decorators. OpenAI/AsyncOpenAI `client.capture` accepts the same option.
+New run names are exact safe UTF-8 strings of 1..200 characters without surrounding
+whitespace; None omits the field. Unlike transient `name`, `run_name` is saved in
+the capture and forwarded on consented automatic upload, explicit upload/recovery,
+`KumaClient.review(cap_id)` and the compatible `judge_capture` helper. It is not
+recorded Agent identity. Nested decorated helpers may omit it or repeat the outer
+value, but cannot silently change the outer task's grouping name.
+
+Named recovery binds the exact label with source content before HTTP; changing it
+cannot reuse an existing sidecar/body/key. Unnamed archive bytes and default keys
+remain unchanged. Existing explicit `trajectory.upload(..., run_name=...)` and
+`upload_atif` retain their previously supported safe 200-character metadata
+contract; the new strict capture/list checks do not narrow those older uploads.
+Use `workspace.request("traces.list", {"run_name": "nightly-1"})` for exact,
+case-sensitive matching, not prefix/substring matching. Explicit None/blank names,
+surrounding whitespace and combining a name with `ungrouped=True` reject locally.
+
+`atif_events`, `prepare_atif` and `upload_atif` require explicit nonblank
+`agent.name` and `agent.version` (each at most 200 characters) on every root and
+nested child. Outer upload `agent_version` is a different summary label, not a
+replacement. No model/title/parent identity is inferred. Already stored artifacts
+are not rewritten. New source-only behavior awaits review/publication; released
+0.11.0 does not yet provide this complete follow-up. Capture/upload consent,
+mask/block, raw/media gates and provider requests remain unchanged.
+
 ## Recommended capture-to-review workflow
 
 **KUMA 0.9.0 adds KumaClient.review and the review command; 0.8.x does not

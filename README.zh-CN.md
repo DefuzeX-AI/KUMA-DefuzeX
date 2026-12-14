@@ -141,6 +141,8 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
 设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；
 不需要 DeepSeek、OpenRouter 或数据库 Key。
 
+上传 ATIF 前，请在根轨迹和每条嵌套子轨迹中填写非空的 `agent.name` 和 `agent.version`，每项最多 200 个字符。上传时的 `agent_version` 标签不能替代这两个字段。
+
 ```python
 from kuma import KumaClient
 

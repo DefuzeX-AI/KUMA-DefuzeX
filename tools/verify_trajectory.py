@@ -1040,5 +1040,37 @@ class StorageProgressTests(unittest.TestCase):
                 client.evaluate(trace["id"], idempotency_key="identity-public-02")
 
 
+class AgentIdentityConformance(unittest.TestCase):
+    """Every root/child declaration is required before ATIF import."""
+
+    def test_nested_agent_declarations_and_upload_preflight(self):
+        document = json.loads((FIXTURES / "atif.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            prepare_atif("Inspect the object dimensions.", document)["events"]
+        )
+        for location in ("root", "child"):
+            for field in ("name", "version"):
+                for value in (None, "", " ", True, 1, "x" * 201):
+                    bad = copy.deepcopy(document)
+                    node = (
+                        bad if location == "root" else bad["subagent_trajectories"][0]
+                    )
+                    if value is None:
+                        node["agent"].pop(field)
+                    else:
+                        node["agent"][field] = value
+                    client = KumaClient(
+                        api_key="dfx_synthetic",
+                        transport=lambda *args: self.fail("HTTP"),
+                    )
+                    with self.subTest(location=location, field=field, value=value):
+                        with self.assertRaises(ValidationError):
+                            prepare_atif("Inspect the object dimensions.", bad)
+                        with self.assertRaises(ValidationError):
+                            client.trajectory().upload_atif(
+                                bad, profile(), agent_version="outer-only"
+                            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

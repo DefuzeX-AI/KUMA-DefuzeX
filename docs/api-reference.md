@@ -726,6 +726,7 @@ with/async-with form to inspect each session; there is no shared last-session.
 | --- | --- | --- | --- |
 | `task` | str | Required | Actual original task, nonblank1..12000 characters, retained as supplied. mask_spans does not filter tasks/rules. The Agent input is caller-owned and never mutated. No success/reference is invented. |
 | `name` | str \| None | `None` | Optional nonblank UTF-8 transient session label, at most256 characters. Decorators default to the function name; contexts default to None. No synthetic span, archive field, task or Agent identity is created. |
+| `run_name` | str \| None | `None` | Exact safe persisted/uploaded grouping label, 1..200 characters without surrounding whitespace. None omits it and retains unnamed identity. Not Agent identity or transient name. |
 | `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph explicitly enable the supported optional hook. anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Existing SDK-compatible provider, preserved as-is. None reuses compatible global/established KUMA wiring, or creates a private no-exporter provider for an explicit selected integration. |
@@ -799,6 +800,7 @@ Construct a one-shot local capture; prefer the capture() factory.
 | --- | --- | --- | --- |
 | `task` | str | Required | Original nonblank task, 1..12000 characters; caller-supplied and not masked. |
 | `name` | str \| None | `None` | Transient display label, None or nonblank UTF-8 text up to256 characters. Decorators default to their function name; never archived or used as identity. |
+| `run_name` | str \| None | `None` | Exact safe grouping label, 1..200 characters without surrounding whitespace. Persisted and reused on upload; None omits it. Separate from name/Agent identity. |
 | `framework` | str \| None | `None` | existing, openai, langchain, langgraph or anthropic selects wiring. Anthropic requires the genai backend and client >=0.51.0,<3; spans from the client's built-in tracing are ignored as duplicates of the owned hook's span. None (default) uses instrument's selection, otherwise existing wiring. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
@@ -1542,6 +1544,7 @@ No module-global `openai` facade or Azure/realtime/entire-upstream compatibility
 | `limits` | TraceEvidenceLimits \| None | `None` | TraceEvidenceLimits or None for existing bounded observation defaults. |
 | `redact_sensitive` | bool \| None | `None` | None (default) or False retains content under user rules. True is rejected before collection; built-in filtering is retired. Local preservation warns; it never grants upload or paid-Judge consent. |
 | `name` | str \| None | `None` | Optional transient capture display label; no recorded span is renamed. |
+| `run_name` | str \| None | `None` | Exact safe persisted/uploaded grouping label, 1..200 characters without surrounding whitespace; None omits it. |
 | `mask_spans` | MaskSpansHook \| None | `None` | Optional synchronous span-only finalizer, passed to capture. Task/rules and original provider requests are unchanged. |
 | `auto_upload` | bool \| None | `None` | Strict bool or None, default None follows acknowledged browser consent. False disables; True cannot grant missing user_rules_v1 upload consent. |
 | `persist` | str \| None | `None` | None (default), local or upload_or_local. Either this parameter or KUMA_CAPTURE_PERSIST=local disables automatic upload, even with True. upload_or_local keeps ordinary consent/raw/auto_upload checks unchanged. |

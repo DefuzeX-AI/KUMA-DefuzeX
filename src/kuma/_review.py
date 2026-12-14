@@ -139,7 +139,9 @@ def _capture_source(workspace: Any, source: str, options: dict) -> tuple[str, st
     )
     preflight_capture_write(directory)
     uploaded = workspace.upload(
-        submission, redact_sensitive=options["redact_sensitive"]
+        submission,
+        redact_sensitive=options["redact_sensitive"],
+        **({"run_name": document["run_name"]} if "run_name" in document else {}),
     )
     return uploaded["id"], submission["requirements_sha256"], directory
 

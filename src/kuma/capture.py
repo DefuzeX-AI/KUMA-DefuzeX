@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ._json_values import FrozenMap
+from ._run_name import validate_run_name
 from .capture_backend import ANTHROPIC_NATIVE_SCOPE, validate_backend
 from .capture_block import CAPTURE_BLOCKED, require_capture_allowed
 from .capture_instrumentation import capture_instrumentation, validate_framework
@@ -172,6 +173,7 @@ class CaptureSession:
         task: str,
         *,
         name: str | None = None,
+        run_name: str | None = None,
         framework: str | None = None,
         instrumentation_backend: str | None = None,
         tracer_provider: Any = None,
@@ -191,6 +193,9 @@ class CaptureSession:
             task: Original nonblank task, 1..12000 characters; caller-supplied and not masked.
             name: Transient display label, None or nonblank UTF-8 text up to256 characters.
                 Decorators default to their function name; never archived or used as identity.
+            run_name: Optional exact safe grouping label, 1..200 characters without
+                surrounding whitespace. Saved and reused on upload; None omits it.
+                Separate from transient name and recorded Agent identity.
             framework: existing, openai, langchain, langgraph or anthropic selects wiring.
                 Anthropic requires the genai backend and client >=0.51.0,<1;
                 native tracing-capable clients are rejected before owned setup.
@@ -243,6 +248,7 @@ class CaptureSession:
         validate_hook(mask_spans)
         self._mask_spans = mask_spans
         self._name = _capture_name(name)
+        self._run_name = None if run_name is None else validate_run_name(run_name)
         self._active_token = None
         with warned_substep():
             self._requirements = _profile(
@@ -352,6 +358,8 @@ class CaptureSession:
             raise ConfigurationError(
                 "Nested capture requires the same outer mask_spans"
             )
+        if self._run_name is not None and self._run_name != outer._run_name:
+            raise ConfigurationError("Nested capture requires the same outer run_name")
         if _upload_policy(self._persist, self._requested_auto_upload) is False:
             outer._auto_upload = False
         return True
@@ -456,6 +464,8 @@ class CaptureSession:
                 "observation": observation,
                 "instrumentation": self._instrumentation,
             }
+            if self._run_name is not None:
+                self._document["run_name"] = self._run_name
             if not self._redact_sensitive:
                 self._document["content_privacy"] = "raw"
             with warned_substep():
@@ -690,6 +700,7 @@ def capture(
     task: str,
     *,
     name: str | None = None,
+    run_name: str | None = None,
     framework: str | None = None,
     instrumentation_backend: str | None = None,
     tracer_provider: Any = None,
@@ -712,6 +723,9 @@ def capture(
         name: Optional nonblank UTF-8 transient session label, at most256 characters.
             Decorators default to the function name; contexts default to None.
             No synthetic span, archive field, task or Agent identity is created.
+        run_name: Optional exact safe execution-group label, 1..200 characters
+            without surrounding whitespace. None leaves the archive and upload
+            unnamed. Persisted separately from name; never inferred from it.
         framework: None (default) uses instrument's selection or existing wiring;
             explicit existing observes application-owned OTel wiring and overrides selection;
             openai/langchain/langgraph explicitly enable the supported optional hook.
@@ -762,6 +776,7 @@ def capture(
     return CaptureSession(
         task,
         name=name,
+        run_name=run_name,
         framework=framework,
         instrumentation_backend=instrumentation_backend,
         tracer_provider=tracer_provider,
@@ -860,6 +875,8 @@ def _review_inputs(
         document["observation"], profile, redact_sensitive=redact_sensitive
     )
     seed = {"capture_id": document["capture_id"], "submission": submission}
+    if "run_name" in document:
+        seed["run_name"] = document["run_name"]
     if not redact_sensitive:
         seed["redact_sensitive"] = False
     if accept_media_omission:
@@ -981,7 +998,10 @@ def judge_capture(
     )
     preflight_capture_write(directory)
     workspace = (KumaClient() if client is None else client).trajectory()
-    uploaded = workspace.upload(submission, redact_sensitive=redact_sensitive)
+    metadata = {"run_name": document["run_name"]} if "run_name" in document else {}
+    uploaded = workspace.upload(
+        submission, redact_sensitive=redact_sensitive, **metadata
+    )
     if engine == "legacy":
         review = workspace.evaluate(
             uploaded["id"],

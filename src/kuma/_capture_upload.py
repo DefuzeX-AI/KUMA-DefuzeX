@@ -153,7 +153,11 @@ def _prepare(session):
             redact_sensitive=not raw,
         )
     binding = _binding(profile, raw)
-    body_hash = _digest(submission)
+    upload_args = {"submission": submission}
+    if "run_name" in session._document:
+        upload_args["run_name"] = session._document["run_name"]
+    # Unnamed sidecars keep their original bytes; named imports bind the label.
+    body_hash = _digest(upload_args if "run_name" in upload_args else submission)
     request_key = "capture-upload-" + _digest([session.capture_id, binding, body_hash])
     store = ProgressFile(session._directory / (session.capture_id + ".upload.json"))
     expected = {
@@ -191,14 +195,14 @@ def _prepare(session):
     )
     store.save(attempt, record["revision"])
     session.upload_status = "unknown"
-    return store, attempt, submission, key
+    return store, attempt, upload_args, key
 
 
 def _send(prepared):
     """Perform one existing trajectory upload, rechecking global consent before dispatch."""
     from .client import KumaClient
 
-    _, record, submission, key = prepared
+    _, record, upload_args, key = prepared
     raw = record.get("redact_sensitive") is False
     current = _consent(raw=raw)
     if (
@@ -214,7 +218,7 @@ def _send(prepared):
             KumaClient(api_key=key, base_url=API_BASE, timeout=15)
             .trajectory(timeout=15)
             .upload(
-                submission,
+                **upload_args,
                 idempotency_key=record["request_key"],
                 redact_sensitive=not raw,
             )
