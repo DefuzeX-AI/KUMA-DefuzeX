@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._run_name import validate_run_name
 from .errors import (
     AuthenticationError,
     KumaError,
@@ -238,6 +239,10 @@ def _workspace_input(action: str, data: dict) -> None:
     """Check action-specific metadata before authentication or HTTP dispatch."""
     check_storage_input(action, data)
     check_report_input(action, data)
+    if action == "traces.list" and "run_name" in data:
+        validate_run_name(data["run_name"])
+        if data.get("ungrouped") is True:
+            raise ValidationError("run_name and ungrouped=True cannot be combined")
     if action == "traces.delete" and (
         set(data) != {"id"}
         or not isinstance(data.get("id"), str)
@@ -294,6 +299,8 @@ class TrajectoryClient(_AsyncReviews):
         Args:
             action: Exact supported workspace action; see docs/trajectory-platform.md.
             data: Action-specific finite JSON fields; no owner, provider URL or credentials.
+                traces.list accepts an exact safe run_name filter, 1..200 characters
+                without surrounding whitespace; no prefix/case/substring matching.
                 traces.delete accepts only id, an owned trace coordinate; no source body.
                 workspace.usage accepts {}; artifacts.delete_preview requires kind/id;
                 artifacts.delete also requires expected_content_sha256 matching the ID.
@@ -374,6 +381,17 @@ class TrajectoryClient(_AsyncReviews):
                 accept_media_omission=accept_media_omission,
                 redact_sensitive=redact_sensitive,
             )
+            if (
+                action == "traces.list"
+                and "run_name" in safe
+                and any(
+                    item["summary"].get("run_name") != safe["run_name"]
+                    for item in checked["items"]
+                )
+            ):
+                raise ProviderError(
+                    "Invalid trace run-name filter result", code="invalid_response"
+                )
         except ProviderError as error:
             error.request_id = request_id
             raise
@@ -587,6 +605,8 @@ class TrajectoryClient(_AsyncReviews):
 
         Args:
             document: ATIF 1.0..1.8 source JSON; original recorded metadata is preserved.
+                Every root/child declares nonblank agent.name and agent.version,
+                each at most 200 characters; missing identity fails before HTTP.
                 Versions before 1.7 require a recorded string session_id; references
                 remain inert and are never upgraded or resolved.
                 Optional root IDs and 1.7/1.8 sessions retain absence/null. Missing root IDs or

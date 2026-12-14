@@ -40,6 +40,7 @@ class _CaptureClient:
         limits: TraceEvidenceLimits | None = None,
         redact_sensitive: bool | None = None,
         name: str | None = None,
+        run_name: str | None = None,
         mask_spans: MaskSpansHook | None = None,
         auto_upload: bool | None = None,
         persist: str | None = None,
@@ -68,6 +69,8 @@ class _CaptureClient:
                 True is rejected before collection; built-in filtering is retired.
                 Local preservation warns; it never grants upload or paid-Judge consent.
             name: Optional transient capture display label; no recorded span is renamed.
+            run_name: Optional exact safe persisted/uploaded grouping label,
+                1..200 characters without surrounding whitespace; None omits it.
             mask_spans: Optional synchronous span-only finalizer, passed to capture.
                 Task/rules and original provider requests are unchanged.
             auto_upload: Strict bool or None, default None follows acknowledged browser consent.
@@ -113,6 +116,7 @@ class _CaptureClient:
             limits=limits,
             redact_sensitive=redact_sensitive,
             name=name,
+            run_name=run_name,
             mask_spans=mask_spans,
             auto_upload=auto_upload,
             persist=persist,

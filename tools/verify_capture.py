@@ -930,5 +930,79 @@ class BrowserUploadTests(unittest.TestCase):
             asyncio.run(exercise(True))
 
 
+class RunNameConformance(unittest.TestCase):
+    """Public source controls for exact persisted labels, without any service."""
+
+    def test_new_name_validation_and_old_unnamed_document(self):
+        for value in ("", " ", " group", "group ", "x" * 201, None, True):
+            if value is None:
+                continue  # None is the supported omission, not a present label.
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                capture("Synthetic task", run_name=value, auto_upload=False)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            repo, store = root / "workspace", root / "storage"
+            repo.mkdir()
+            store.mkdir()
+            for label in (None, "group", "测" * 200):
+                with capture(
+                    "Synthetic task",
+                    framework="existing",
+                    tracer_provider=object(),
+                    repo_path=repo,
+                    storage_path=store,
+                    run_name=label,
+                    persist="local",
+                ) as session:
+                    pass
+                document, _ = load_capture(
+                    session.capture_id, repo_path=repo, storage_path=store
+                )
+                self.assertEqual(document.get("run_name"), label)
+                self.assertEqual("run_name" in document, label is not None)
+                if label is not None:
+                    # Named protected archives must not be mistaken for raw
+                    # merely because they contain an optional metadata field.
+                    protected = copy.deepcopy(document)
+                    protected.pop("content_privacy", None)
+                    protected["observation"].pop("content_privacy", None)
+                    from kuma.capture_store import validate_capture
+
+                    self.assertEqual(
+                        validate_capture(protected, redact_sensitive=True)["run_name"],
+                        label,
+                    )
+
+    def test_named_decorator_and_nested_name_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            repo, store = root / "workspace", root / "storage"
+            repo.mkdir()
+            store.mkdir()
+            options = dict(
+                framework="existing",
+                tracer_provider=object(),
+                repo_path=repo,
+                storage_path=store,
+                run_name="group",
+                auto_upload=False,
+            )
+
+            @capture("Synthetic task", **options)
+            def work():
+                return 7
+
+            self.assertEqual(work(), 7)
+            with capture("Synthetic task", **options):
+                self.assertEqual(work(), 7)
+
+                @capture("Synthetic task", run_name="different", auto_upload=False)
+                def other():
+                    raise AssertionError("Must reject before body")
+
+                with self.assertRaises(ConfigurationError):
+                    other()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

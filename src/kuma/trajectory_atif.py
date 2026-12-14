@@ -33,7 +33,9 @@ def atif_events(
 
     Args:
         document: Caller-owned ATIF 1.0..1.8 JSON with optional root IDs,
-            ordered steps and optional nested subagent_trajectories. Embedded
+            ordered steps and optional nested subagent_trajectories. Every node
+            requires declared nonblank agent.name and agent.version, each at most
+            200 characters; titles/models are never used as defaults. Embedded
             child IDs must be nonempty and unique within their parent's list.
             Versions 1.0..1.6 require recorded string session_id; 1.7/1.8 also
             permit absence/null. Legacy session-only references remain inert data.
@@ -158,6 +160,8 @@ def _node(node: Any, *, embedded: bool) -> None:
     The partitioner's layout pass supplies embedded=True only for actual children.
     Optional IDs retain absence/null; trajectory IDs must be bounded nonblank text.
     Session metadata retains any recorded string, including empty/whitespace text.
+    Every root/child requires explicit nonblank agent.name and agent.version,
+    each at most 200 characters; no parent, model or title fallback is permitted.
     Known 1.0..1.8 metadata and unique positive integer steps are required;
     pre-1.7 nodes require recorded string sessions, never inferred from parents.
     Raises safe ValidationError on malformed source, with no mutation or I/O.
@@ -180,6 +184,15 @@ def _node(node: Any, *, embedded: bool) -> None:
         and not isinstance(session, str)
     ):
         raise ValidationError("ATIF agent or optional session metadata is invalid")
+    if any(
+        not isinstance(node["agent"].get(field), str)
+        or not node["agent"][field].strip()
+        or len(node["agent"][field]) > 200
+        for field in ("name", "version")
+    ):
+        raise ValidationError(
+            "Declare Agent name and version as nonblank strings up to 200 characters"
+        )
     steps, children = node.get("steps"), node.get("subagent_trajectories")
     if (
         not isinstance(steps, list)
@@ -222,6 +235,8 @@ def prepare_atif(
     Args:
         task: Actual caller-provided task/review scope, 1..12000 characters; never inferred.
         document: ATIF 1.0..1.8 source object, bounded by existing four-MiB/depth-32 preparation.
+            Every root/child must declare nonblank agent.name and agent.version,
+            each at most 200 characters. Never inferred from titles or models.
             Pre-1.7 sessions must be recorded strings; references are not resolved or migrated.
         sample: Nonblank review label up to 200 characters, default trajectory.
         tools: Actual declared tools, None for unknown, empty list for explicitly no tools.

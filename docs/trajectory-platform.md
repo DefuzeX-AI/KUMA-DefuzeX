@@ -1,5 +1,22 @@
 # Agent execution review workspace
 
+### ATIF declarations and exact run grouping (unreleased follow-up)
+
+Every `atif_events`/`prepare_atif` source node, including nested subagents, must
+declare nonblank string `agent.name` and `agent.version`, each at most 200
+characters. `upload_atif` checks this before HTTP. Titles, models and outer
+upload `agent_version` do not supply missing declarations; caller objects and
+valid source hashes remain unchanged. Old stored artifacts are still readable.
+
+Optional `capture(..., run_name="nightly-1")` metadata follows local save, normal
+and OpenAI-wrapper scopes/decorators, acknowledged automatic upload and explicit
+capture upload/review. The name is bound into named recovery; old unnamed hashes
+and keys remain unchanged. New capture/list names require exact safe 1..200
+characters without surrounding whitespace, while legacy explicit upload retains
+its existing safe 200-character contract. `request("traces.list", {"run_name":
+"nightly-1"})` filters exactly; name+`ungrouped=True` is invalid. See the
+[lifecycle contract](capture-lifecycle.md#unreleased-identity-and-run-grouping-follow-up).
+
 ## Recommended trajectory review
 
 **KUMA 0.9.0 interface; not available in 0.8.x.** New callers use
