@@ -933,6 +933,77 @@ class BrowserUploadTests(unittest.TestCase):
 class RunNameConformance(unittest.TestCase):
     """Public source controls for exact persisted labels, without any service."""
 
+    @unittest.skipUnless(
+        os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
+        "set KUMA_RUN_INSTRUMENTATION_TESTS=1 for actual local OTel capture",
+    )
+    def test_named_review_key_and_same_input_replay(self):
+        import hashlib
+        import warnings
+
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from kuma.capture_store import encoded
+
+        provider = TracerProvider(shutdown_on_exit=False)
+        self.addCleanup(provider.shutdown)
+        with tempfile.TemporaryDirectory() as directory, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            root = Path(directory).resolve()
+            repo, store = root / "workspace", root / "storage"
+            repo.mkdir()
+            store.mkdir()
+            with (
+                capture(
+                    "Synthetic task",
+                    framework="existing",
+                    tracer_provider=provider,
+                    repo_path=repo,
+                    storage_path=store,
+                    run_name="named group",
+                    auto_upload=False,
+                ) as session,
+                provider.get_tracer("synthetic.run-name").start_as_current_span(
+                    "model",
+                    attributes={
+                        "gen_ai.operation.name": "chat",
+                        "input.value": "Synthetic input",
+                        "output.value": "Synthetic result",
+                    },
+                ),
+            ):
+                pass
+            named = session.export()
+            self.assertEqual(len(named["observation"]["spans"]), 1)
+            unnamed = copy.deepcopy(named)
+            unnamed.pop("run_name")
+            original, original_key = CAPTURE_MODULE._review_inputs(
+                unnamed, None, None, redact_sensitive=False
+            )
+            prepared, named_key = CAPTURE_MODULE._review_inputs(
+                named, None, None, redact_sensitive=False
+            )
+            replay, replay_key = CAPTURE_MODULE._review_inputs(
+                copy.deepcopy(named), None, None, redact_sensitive=False
+            )
+            self.assertEqual(prepared, original)
+            self.assertEqual(replay, prepared)
+            self.assertEqual(replay_key, named_key)
+            self.assertNotEqual(named_key, original_key)
+            self.assertEqual(
+                original_key,
+                "capture-"
+                + hashlib.sha256(
+                    encoded(
+                        {
+                            "capture_id": named["capture_id"],
+                            "submission": original,
+                            "redact_sensitive": False,
+                        }
+                    )
+                ).hexdigest(),
+            )
+
     def test_new_name_validation_and_old_unnamed_document(self):
         for value in ("", " ", " group", "group ", "x" * 201, None, True):
             if value is None:
