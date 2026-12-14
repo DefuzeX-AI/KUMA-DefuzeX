@@ -26,3 +26,11 @@ include tools/verify_instrument_selection.py
 include tools/mask_fixtures.py
 include tools/verify_genai_boundaries.py
 include tools/verify_genai_anthropic.py
+
+include docs/custom-agent.md
+
+include docs/custom-agent.zh-CN.md
+
+include tools/verify_evidence_capacity.py
+
+include tools/fixtures/judge-pricing-bounds.json

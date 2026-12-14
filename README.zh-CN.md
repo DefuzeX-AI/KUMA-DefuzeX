@@ -18,6 +18,8 @@ KUMA 先在本地采集 Agent 的正常执行，再由你显式上传并分析�
 自动开始付费分析。CaseGen 和 Run 仍是可选流程。KUMA 不负责运行被测 Agent，
 也不公开私有评测逻辑。
 
+**0.11.0 快速入门：** [本地接入自定义 Agent](docs/custom-agent.zh-CN.md) （[English](docs/custom-agent.md)）。离线示例无需密钥或模型。官方 Case/Run Judge（不是轨迹 review）提交前向 stderr 显示每项 Evidence 字节、1–4 Credits 和批量总价。详见[档位与重放边界](docs/custom-agent.zh-CN.md#official-judge-fees)。Minor 升级只提醒不自动安装，旧 API 和 key 保持兼容。旧版 SDK 的新官方 Judge 请求同样按服务端档位计价，但不会显示提交前预估。
+
 ## 安装
 
 需要 Python 3.10 或更高版本。

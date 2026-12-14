@@ -1,0 +1,137 @@
+# 把自定义 Agent 的日志接入 KUMA SDK
+
+[English](custom-agent.md) · [API 参考](api-reference.zh-CN.md) · [评审与恢复](trajectory-platform.md)
+
+已经有自己的工具调度器、JSON 日志或数据库？从一次任务的真实记录里按时间顺序取出事件，写一个小函数把自己的字段映射给 KUMA。无需改写 Agent，也不用重新执行工具。下面以检查零件 A 的宽度为例。
+
+## 1. 本地试跑，不需要密钥
+
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.0`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+
+```python
+from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished
+from kuma.trajectory_capture import prepare_submission
+from kuma.trajectory_requirements import requirements_template
+
+
+def adapt(row):
+    ids = {"tool_call_id": row["id"]} if "id" in row else {}
+    if row["kind"] == "request":
+        return tool_call(row["name"], row["params"], **ids)
+    if row["kind"] == "response":
+        fields = dict(ids)
+        if "success" in row:
+            fields["ok"] = row["success"]
+        if "error_code" in row:
+            fields["error_code"] = row["error_code"]
+        if "body" in row and "preview" in row:
+            raise ValueError("Choose the actual output or its preview")
+        if "body" in row:
+            fields["result"] = row["body"]
+        elif "preview" in row:
+            fields["output_excerpt"] = row["preview"]
+        return tool_result(row["name"], **fields)
+    if row["kind"] == "end":
+        return turn_finished(row["state"])
+    raise ValueError("Map this event explicitly before continuing")
+
+
+rows = [
+    {"kind": "request", "id": "c1", "name": "measure", "params": {"item": "A"}},
+    {"kind": "response", "id": "c1", "name": "measure", "success": True,
+     "body": {"item": "A", "width_mm": 80}},
+    {"kind": "end", "state": "COMPLETED"},
+]
+
+profile = requirements_template()
+profile.update(name="Width check", version="1", objective="Measure item A.")
+profile["success_criteria"] = [{
+    "id": "width",
+    "description": "The measured width of A must be 80 mm.",
+    "priority": "required",
+    "evidence_expected": ["Measurement identifying A and its width in mm"],
+}]
+events = [adapt(row) for row in rows]
+bundle = prepare_review(profile["objective"], events, tools=profile["tools"])
+submission = prepare_submission(bundle, profile)
+saved = submission["bundle"]["events"]
+outputs = [e for e in saved if e["event"] == "tool_result"]
+print("events", len(saved),
+      "results", sum(e.get("result") is not None for e in outputs),
+      "excerpts", sum("output_excerpt" in e for e in outputs),
+      "failures", sum(e.get("ok") is False for e in outputs))
+```
+
+预期输出为 `events 3 results 1 excerpts 0 failures 0`。这只说明记录能正确组装。改成自己的任务时，替换 `rows`、`adapt` 和任务目标、验收标准。不要照抄示例的测量值。
+
+## 2. 只映射实际发生的事
+
+| 自己记录的内容 | SDK 写法 | 注意事项 |
+|---|---|---|
+| 计划调用的工具和参数 | `tool_call(name, params)` | 参数是 JSON 对象。只记录调用不能证明执行成功。 |
+| 完整返回值 | `tool_result(name, result=body)` | 保留原始类型，0 和 false 都有意义。不要用空对象代替没采集到的结果。 |
+| 截断文本或摘要 | `tool_result(name, output_excerpt=preview)` | 只填非空文本。不可与 result 同传。 |
+| 只有异常 | `tool_result(name, ok=False, error_code="TIMEOUT")` | 不知道执行状态就省略 ok。不要把字符串 "false" 转成布尔真。 |
+| 本轮运行结束 | `turn_finished("COMPLETED")` 或 `turn_finished("FAILED")` | 轮次终态和任务验收是两个问题。 |
+
+例如，把示例里的 `"body": {"item": "A", "width_mm": 80}` 替换成 `"preview": "测量结束"`，会得到 `results 0 excerpts 1`。此时无法判断宽度。若工具实际给出了实测值，记录它的完整返回；若另有独立校验工具，把它的实际调用和结果也按顺序记录。只有结果就只传结果。工具调用、重试、标识符都不要补造。仅当原系统有对应值时，才在相关事件上填写一致的 `tool_call_id`、`request_id`、`turn_id`。
+
+已有字典事件仍可传给 `prepare_review`。自定义的 `scene_delta` 等字段可保留为上下文，SDK 不会自动推断它们代表测量、成功或失败。日志若包含密钥、个人信息或商业数据，先在本地按自己的规则移除。构造函数只复制和校验数据，不负责脱敏。上传前检查实际的 `submission`，不要把原文写进调试日志。
+
+## 3. 可选上传与评审，会产生费用
+
+从环境变量 `KUMA_API_KEY` 提供有权限的密钥。上传需要 `sdk:observe`，评审需要 `judge:run`。只上传可停在打印 trace ID 那一行。确认允许将数据提交给评审模型并接受费用后，才将下面的完整代码追加到示例。
+
+```python
+from kuma import KumaClient
+
+client = KumaClient()
+trace_id = client.trajectory().upload(submission)["id"]
+print("trace_id", trace_id)
+review = client.review(trace_id)
+if review["review_status"] == "completed":
+    print(review["report"]["task_outcome"])
+    print(review["report"]["coverage"]["notes"])
+else:
+    print(review["review_status"], review.get("reason"))
+```
+
+保存 trace ID。已上传时直接使用它，无需重复上传。若已拿到操作 UUID，用 `client.review(operation_id, expected_trace_id=trace_id)` 查询原操作。不要为了查询进度使用 `retry=True`，新评审可能再次计费。
+
+报告生成成功只表示评审完成。若出现 `unknown`，先读理由和 `coverage.notes`，再检查证据是否标明了实际目标、最终状态和对应的验收标准。仅有工具执行成功、摘要或轮次结束时，不保证能判断任务达成。
+
+<a id="official-judge-fees"></a>
+
+## 4. 官方 Case/Run Judge 分档费用（0.11.0）
+
+上面的原生轨迹教程调用 `client.review`，不是官方 Case/Run Judge。
+本轮新档位仅适用于官方 Judge（包括自定义 Case 使用官方 Judge）、单项异步操作和
+同步批量中的每一项；不用于轨迹 review、CaseGen、转发或自定义本地 Judge。
+
+| 每任务紧凑 Core Evidence 数组 UTF-8 字节 | Credits |
+| --- | --- |
+| 1–100,000 | 1 |
+| 100,001–200,000 | 2 |
+| 200,001–300,000 | 3 |
+| 300,001 及以上 | 4（封顶） |
+
+对实际规范化后的 `name/content/media_type/source` 对象数组，按
+`ensure_ascii=False, separators=(',', ':')` 序列化后计 UTF-8 字节。
+包含 JSON 转义及数组/对象符号，不是只数日志正文或字符；不含 Case、metadata、
+multipart 边界。Runtime v2/capabilities 沿用 Core v1 source 标记。
+不要修改证据来虚报低价。
+
+SDK 0.11 在提交官方 Judge POST 前向 stderr 显示每项字节数、条件价格及总价，
+不污染供机器读取的 stdout。发送 `X-Kuma-Judge-Expected-Credits`：单项为 ASCII
+1..4，批量按 item 顺序用无空格逗号连接。服务端独立核算，客户端头不是定价权，
+也不进入幂等 hash。成功只扣一次，失败释放预留，内部重试不另收费。
+同 key 重放保持原已受理价格（含旧预留）；查询状态/恢复已知操作不重新收费，
+显示提交估价也不表示重放产生新账单。
+
+提交前必须有可写的 stderr。Pythonw 或 notebook 的 stderr 缺失/已关闭时，
+SDK 会返回固定 ValidationError，不发送 Judge POST；请先提供可用的 stderr，
+不要把本地报错当作已经提交。
+
+0.11.0 是有升级提醒的 minor 更新，不会自动安装。旧 API、证据、key、恢复及
+权限不变。旧版 SDK 的新官方 Judge 请求同样由服务端分档计价，但不会显示新增的
+提交前预估。之前已经受理的请求保持原预留及重放价格。
