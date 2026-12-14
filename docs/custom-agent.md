@@ -142,4 +142,3 @@ Existing APIs, Evidence bytes, keys, recovery and permissions remain unchanged.
 Older SDK versions also pay these server-computed tiers for new official Judge
 submissions, but do not display the new pre-submit estimate. Previously accepted
 requests keep their original reservation and replay price.
-
