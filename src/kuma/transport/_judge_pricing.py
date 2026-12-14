@@ -125,9 +125,9 @@ def multipart_prices(
         UnicodeError,
         RecursionError,
     ):
-        raise ValidationError(
-            "Official Judge Evidence cannot be priced safely"
-        ) from None
+        # Drop the underlying exception context before exposing a fixed error.
+        pass
+    raise ValidationError("Official Judge Evidence cannot be priced safely") from None
 
 
 def announce_prices(prices: tuple[tuple[int, int], ...]) -> str | None:
@@ -152,15 +152,20 @@ def announce_prices(prices: tuple[tuple[int, int], ...]) -> str | None:
                 file=sys.stderr,
                 flush=True,
             )
+        total = sum(credits for _, credits in prices)
+        unit = "Credit" if total == 1 else "Credits"
         print(
-            f"Official Judge total: {sum(credits for _, credits in prices)} Credits. "
+            f"Official Judge total: {total} {unit}. "
             "Estimate only; same-key replay keeps its original charge, failure releases "
             "the reservation, and internal retries add no fee.",
             file=sys.stderr,
             flush=True,
         )
     except (OSError, ValueError):
-        raise ValidationError(
-            "Official Judge estimate could not be displayed safely"
-        ) from None
-    return ",".join(str(credits) for _, credits in prices)
+        # A stream error can contain an OS path; never retain it as context.
+        pass
+    else:
+        return ",".join(str(credits) for _, credits in prices)
+    raise ValidationError(
+        "Official Judge estimate could not be displayed safely"
+    ) from None

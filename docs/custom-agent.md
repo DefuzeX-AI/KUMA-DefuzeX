@@ -133,8 +133,13 @@ internal retries add no fee. Same-key replay keeps the original accepted price,
 including historical reservations. Status/known-operation recovery only reads;
 a submission estimate does not assert that replay incurs a new charge.
 
+A working stderr stream is required before official submission. Pythonw or a
+notebook with missing/closed stderr fails with a fixed ValidationError and sends
+no Judge POST; provide a usable stderr stream rather than assuming submission.
+
 0.11.0 is a minor upgrade with an upgrade reminder, not automatic installation.
 Existing APIs, Evidence bytes, keys, recovery and permissions remain unchanged.
-This source candidate must pass independent acceptance and publication before
-these instructions describe an official 0.11.0 installation.
+Older SDK versions also pay these server-computed tiers for new official Judge
+submissions, but do not display the new pre-submit estimate. Previously accepted
+requests keep their original reservation and replay price.
 

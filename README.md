@@ -19,7 +19,7 @@ requires a suitable key and can incur a Judge charge; capture does not start it
 automatically. Optional CaseGen and Run workflows remain available. KUMA does not
 run your Agent or expose private evaluation logic.
 
-**0.11.0 candidate quick start:** [Connect your custom Agent locally](docs/custom-agent.md) ([中文](docs/custom-agent.zh-CN.md)). The offline example needs no key or model. Official Case/Run Judge (not trajectory review) quotes per-item Evidence bytes and 1–4 Credits, plus batch total, on stderr before submission. See [tiers and replay rules](docs/custom-agent.md#official-judge-fees). Minor upgrade reminders never install automatically; existing APIs and keys remain compatible.
+**0.11.0 quick start:** [Connect your custom Agent locally](docs/custom-agent.md) ([中文](docs/custom-agent.zh-CN.md)). The offline example needs no key or model. Official Case/Run Judge (not trajectory review) quotes per-item Evidence bytes and 1–4 Credits, plus batch total, on stderr before submission. See [tiers and replay rules](docs/custom-agent.md#official-judge-fees). Minor upgrade reminders never install automatically; existing APIs and keys remain compatible. New official Judge requests from older SDKs use the same server tiers without a pre-submit estimate.
 
 ## Install
 
