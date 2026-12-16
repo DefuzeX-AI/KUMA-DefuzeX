@@ -5,6 +5,7 @@ credentials, inspect the environment, access the network, or create files.
 """
 
 from ._capture_upload import upload_capture
+from ._tool import tool
 from ._version import __version__
 from .api import configure, create_run
 from .capture import (
@@ -161,6 +162,7 @@ __all__ = [
     "set_auto_upload",
     "show_request",
     "to_json",
+    "tool",
     "upload_capture",
     "validate_agent_capabilities",
     "validate_strategy_group_catalog",

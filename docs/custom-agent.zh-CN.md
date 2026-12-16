@@ -2,6 +2,25 @@
 
 [English](custom-agent.md) · [API 参考](api-reference.zh-CN.md) · [评审与恢复](trajectory-platform.md)
 
+能改 Python 工具函数时，只加一次 `@kuma.tool`。已有采集上下文就直接复用。外部执行器或历史日志用下方手动映射，同一次调用只记录一次。
+
+```python
+import kuma
+
+@kuma.tool
+def measure(item, unit="mm"):
+    return {"width": 80, "unit": unit}
+
+with kuma.observe() as session:
+    measure("A")
+
+attrs = session.export()["spans"][0]["attributes"]
+print(attrs["gen_ai.tool.call.arguments"])
+print(attrs["gen_ai.tool.call.result"])
+```
+
+同步和异步函数都会记录调用 ID、执行前的 JSON 参数和默认值、耗时、状态及成功返回值。失败会继续抛出原异常，不记录异常文本。流式工具请在消费完成后手动记录。默认保留原文，敏感工具用 `@kuma.block` 排除，或用 `mask_spans` 处理下列两个字段。旧轨迹缺失的参数无法补回。
+
 已经有自己的工具调度器、JSON 日志或数据库？从一次任务的真实记录里按时间顺序取出事件，写一个小函数把自己的字段映射给 KUMA。无需改写 Agent，也不用重新执行工具。下面以检查零件 A 的宽度为例。
 
 ## 1. 本地试跑，不需要密钥
@@ -20,6 +39,8 @@ def adapt(row):
         return tool_call(row["name"], row["params"], **ids)
     if row["kind"] == "response":
         fields = dict(ids)
+        if "params" in row:
+            fields["arguments"] = row["params"]
         if "success" in row:
             fields["ok"] = row["success"]
         if "error_code" in row:
@@ -39,7 +60,7 @@ def adapt(row):
 rows = [
     {"kind": "request", "id": "c1", "name": "measure", "params": {"item": "A"}},
     {"kind": "response", "id": "c1", "name": "measure", "success": True,
-     "body": {"item": "A", "width_mm": 80}},
+     "params": {"item": "A"}, "body": {"item": "A", "width_mm": 80}},
     {"kind": "end", "state": "COMPLETED"},
 ]
 
@@ -69,6 +90,7 @@ print("events", len(saved),
 | 自己记录的内容 | SDK 写法 | 注意事项 |
 |---|---|---|
 | 计划调用的工具和参数 | `tool_call(name, params)` | 参数是 JSON 对象。只记录调用不能证明执行成功。 |
+| 实际执行参数 | `tool_result(name, arguments=params, output_excerpt=preview)` | 执行前保存去掉敏感信息的参数快照。未知就省略，只有确实无参数才传 {}。 |
 | 完整返回值 | `tool_result(name, result=body)` | 保留原始类型，0 和 false 都有意义。不要用空对象代替没采集到的结果。 |
 | 截断文本或摘要 | `tool_result(name, output_excerpt=preview)` | 只填非空文本。不可与 result 同传。 |
 | 只有异常 | `tool_result(name, ok=False, error_code="TIMEOUT")` | 不知道执行状态就省略 ok。不要把字符串 "false" 转成布尔真。 |

@@ -1176,6 +1176,7 @@ full bundle using the existing per-operation privacy policy before any explicit 
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `tool` | str | Required | Required nonblank recorded tool name; not guessed from another event. |
+| `arguments` | dict[str, Any] \| EllipsisType | `...` | Actual dispatched JSON object. Omit when unknown. Do not substitute proposed arguments. |
 | `result` | JSONValue \| EllipsisType | `...` | Omit when output was not recorded. Explicit None retains a present JSON null, not proof of complete/successful output. A summary does not belong here. |
 | `output_excerpt` | str \| None | `None` | Nonblank partial output only; never copied to result and mutually exclusive with supplied result. |
 | `ok` | bool \| EllipsisType | `...` | Omitted means unknown; only literal True/False are accepted when supplied, not null/0/1/string. |
@@ -1622,6 +1623,14 @@ invalid or raw capture before dispatch. Reads the exact saved capture, checks or
 identity/origin/hash and attempts at most one same-key import, never Judge or a new paid key.
 Changed bindings conflict. Raw captures cannot use this automatic-upload recovery API.
 
+
+#### tool
+
+<!-- api-parameters:tool:start -->
+| Argument | Type | Required/default | Meaning |
+| --- | --- | --- | --- |
+| `function` | Callable[_P, _R] | Required | 同步或异步 Python 函数。仅在 capture 或 observe 中记录。默认保留原文。 |
+<!-- api-parameters:tool:end -->
 
 #### instrument
 
