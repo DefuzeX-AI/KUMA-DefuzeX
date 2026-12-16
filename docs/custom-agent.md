@@ -2,6 +2,25 @@
 
 [中文](custom-agent.zh-CN.md) · [API reference](api-reference.md) · [Review and recovery](trajectory-platform.md)
 
+For Python tools, add `@kuma.tool` once and reuse your existing capture. Use manual mapping below for external executors or historical logs. Record each call once.
+
+```python
+import kuma
+
+@kuma.tool
+def measure(item, unit="mm"):
+    return {"width": 80, "unit": unit}
+
+with kuma.observe() as session:
+    measure("A")
+
+attrs = session.export()["spans"][0]["attributes"]
+print(attrs["gen_ai.tool.call.arguments"])
+print(attrs["gen_ai.tool.call.result"])
+```
+
+Sync and async functions record a call ID, JSON arguments and defaults before execution, duration, status and successful results. Exceptions propagate without recording their text. Record streams manually after consumption. Raw content is retained by default. Exclude sensitive calls with `@kuma.block` or mask both fields below using `mask_spans`. Missing historical arguments cannot be recovered.
+
 If you already have JSON logs, a database or a custom tool dispatcher, export one task in time order. Map the recorded fields into events without rerunning the Agent. This example checks whether item A measures 80 mm.
 
 ## 1. Run locally without credentials
@@ -20,6 +39,8 @@ def adapt(row):
         return tool_call(row["name"], row["params"], **ids)
     if row["kind"] == "response":
         fields = dict(ids)
+        if "params" in row:
+            fields["arguments"] = row["params"]
         if "success" in row:
             fields["ok"] = row["success"]
         if "error_code" in row:
@@ -39,7 +60,7 @@ def adapt(row):
 rows = [
     {"kind": "request", "id": "c1", "name": "measure", "params": {"item": "A"}},
     {"kind": "response", "id": "c1", "name": "measure", "success": True,
-     "body": {"item": "A", "width_mm": 80}},
+     "params": {"item": "A"}, "body": {"item": "A", "width_mm": 80}},
     {"kind": "end", "state": "COMPLETED"},
 ]
 
@@ -69,6 +90,7 @@ Expect `events 3 results 1 excerpts 0 failures 0`. This checks the mapping. For 
 | Your record | SDK call | Meaning |
 |---|---|---|
 | Proposed action | `tool_call(name, params)` | Supply a JSON object. A proposal alone does not show execution. |
+| Actual dispatch parameters | `tool_result(name, arguments=params, output_excerpt=preview)` | Record safe inputs before execution. Omit arguments if unknown. Use {} only for a call with no parameters. |
 | Complete return value | `tool_result(name, result=body)` | Preserve types including zero and false. Never substitute an empty object for a missing output. |
 | Preview or truncated output | `tool_result(name, output_excerpt=preview)` | Supply nonblank text. Omit result. |
 | Error without output | `tool_result(name, ok=False, error_code="TIMEOUT")` | Omit ok if unknown. Never coerce a string such as "false" to true. |

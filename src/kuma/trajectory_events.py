@@ -97,6 +97,7 @@ def tool_call(
 def tool_result(
     tool: str,
     *,
+    arguments: dict[str, Any] | EllipsisType = ...,
     result: JSONValue | EllipsisType = ...,
     output_excerpt: str | None = None,
     ok: bool | EllipsisType = ...,
@@ -109,6 +110,9 @@ def tool_result(
 
     Args:
         tool: Required nonblank tool name; never guessed from another event.
+        arguments: Actual tool inputs at dispatch, as a plain JSON object. Omit
+            when unknown. An explicit empty object means no parameters. Supply a
+            safe snapshot, excluding credentials and other private values.
         result: Optional complete finite JSON output, omitted by default (ellipsis
             sentinel). Explicit None records a present JSON null, not proof of
             complete output or successful execution. Omit when only
@@ -146,6 +150,10 @@ def tool_result(
     if result is not ... and output_excerpt is not None:
         raise ValidationError("Use complete result or partial output_excerpt, not both")
     event: dict[str, Any] = {"event": "tool_result", "tool": tool}
+    if arguments is not ...:
+        if type(arguments) is not dict:
+            raise ValidationError("Tool arguments must be a plain JSON object")
+        event["arguments"] = arguments
     if ok is not ...:
         event["ok"] = ok
     if result is not ...:

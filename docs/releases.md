@@ -6,6 +6,17 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.1 release notes
+
+- Decorate a Python function with `@kuma.tool` inside capture or observe to
+  record actual inputs, successful output, status, duration and a call ID.
+  Raw content is retained by default. Use `@kuma.block` for sensitive calls or
+  mask the tool argument and result attributes. See [custom agents](custom-agent.md).
+- Manual `tool_result` events now accept optional `arguments`. Omitting
+  the keyword preserves the previous event shape. No new server is required.
+- Includes the ATIF agent identity validation and optional trajectory run names
+  previously available on the main branch.
+
 ## 0.11.0 release notes
 
 - Official Case/Run Judge Evidence is quoted in compact normalized UTF-8 JSON

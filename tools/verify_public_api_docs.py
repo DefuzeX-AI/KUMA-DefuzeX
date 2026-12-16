@@ -45,6 +45,13 @@ CAPTURE_TRAJECTORY_APIS = (
         check_signature_values=True,
     ),
     PublicApi(
+        "tool",
+        "src/kuma/_tool.py",
+        "tool",
+        check_signature_values=True,
+        required_docstring_sections=("Args", "Returns", "Raises", "Side Effects"),
+    ),
+    PublicApi(
         "instrument",
         "src/kuma/instrument.py",
         "instrument",
@@ -787,6 +794,7 @@ def _validate_capture_trajectory_inventory() -> list[str]:
     """Keep public definitions in these new surfaces from silently escaping the guard."""
     registered = {(api.source, api.qualified_name) for api in CAPTURE_TRAJECTORY_APIS}
     expected = {
+        ("src/kuma/_tool.py", "tool"),
         ("src/kuma/instrument.py", "instrument"),
         ("src/kuma/observation.py", "observe"),
         *(

@@ -78,6 +78,7 @@ def block(function: _F) -> _F:
             with _blocked():
                 return await function(*args, **kwargs)
 
+        asynchronous.__kuma_blocked__ = True
         return asynchronous
 
     @wraps(function)
@@ -86,4 +87,5 @@ def block(function: _F) -> _F:
         with _blocked():
             return function(*args, **kwargs)
 
+    synchronous.__kuma_blocked__ = True
     return synchronous

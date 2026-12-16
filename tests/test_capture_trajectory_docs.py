@@ -37,7 +37,7 @@ class CaptureTrajectoryDocumentationTests(unittest.TestCase):
                         migration._verify_retired_terms()
 
     def test_current_contracts_and_existing_entries_pass(self):
-        self.assertEqual(len(guard.PUBLIC_APIS), 67)
+        self.assertEqual(len(guard.PUBLIC_APIS), 68)
         self.assertIn("OpenAI.capture", {api.name for api in guard.PUBLIC_APIS})
         self.assertEqual(guard.main(), 0)
 

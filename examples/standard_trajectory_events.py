@@ -34,7 +34,13 @@ def main() -> int:
     }
     events = [
         tool_call("inspect", {"object": "building"}, **coordinates),
-        tool_result("inspect", result={"width": 8}, ok=True, **coordinates),
+        tool_result(
+            "inspect",
+            arguments={"object": "building"},
+            result={"width": 8},
+            ok=True,
+            **coordinates,
+        ),
         turn_finished("COMPLETED", turn_id="turn-1"),
     ]
     bundle = prepare_review(profile["objective"], events, tools=profile["tools"])
