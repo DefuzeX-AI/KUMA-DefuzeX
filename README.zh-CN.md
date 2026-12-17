@@ -5,20 +5,35 @@
 <h1 align="center">KUMA</h1>
 
 <p align="center">
-  <strong>KUMA Python SDK</strong><br>
-  面向 Agent 的知识与证据驱动通用评测
+  <strong>看这条轨迹哪里有问题。</strong><br>
+  开源的 Agent assess-and-improve 工具：观测轨迹、评测、给出改进建议（标注 + 性能反馈）。
+</p>
+
+<p align="center">
+  <a href="https://github.com/DefuzeX-AI/KUMA-DefuzeX/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DefuzeX-AI/KUMA-DefuzeX/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
+  <a href="https://pypi.org/project/kuma-defuzex/"><img src="https://img.shields.io/pypi/v/kuma-defuzex?style=flat-square&label=pypi" alt="PyPI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="License"></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-KUMA 先在本地采集 Agent 的正常执行，再由你显式上传并分析同一条轨迹。
-本地采集无需 Kuma Key；远程分析需要相应权限并可能产生 Judge 费用，采集不会
-自动开始付费分析。CaseGen 和 Run 仍是可选流程。KUMA 不负责运行被测 Agent，
-也不公开私有评测逻辑。
+用 `capture` 包住你已经在调用的 Agent，再决定要不要评审这条轨迹。本地采集免费，无需
+Kuma Key；远程评审需要相应权限并可能产生 Judge 费用，采集不会自动开始付费分析。
+CaseGen 与 Official Case/Run Judge 是独立路径、单独计费——不是轨迹观测与评审的必经步骤。
+KUMA 不负责运行被测 Agent。它在可观测之上：用标注与性能反馈帮助你改进下一轮运行。
+它不是安全套件，也不是 Langfuse 的替代品。
 
-**0.11.1 快速入门：** [本地接入自定义 Agent](docs/custom-agent.zh-CN.md) （[English](docs/custom-agent.md)）。离线示例无需密钥或模型。官方 Case/Run Judge（不是轨迹 review）提交前向 stderr 显示每项 Evidence 字节、1–4 Credits 和批量总价。详见[档位与重放边界](docs/custom-agent.zh-CN.md#official-judge-fees)。Minor 升级只提醒不自动安装，旧 API 和 key 保持兼容。旧版 SDK 的新官方 Judge 请求同样按服务端档位计价，但不会显示提交前预估。
+## 集成一览
+
+| 要包住或上传的内容 | 从这里开始 |
+| --- | --- |
+| LangGraph、LangChain、OpenAI 或 Anthropic | [GenAI 接入](docs/genai-capture.md) |
+| 仅 OpenAI 客户端 | [OpenAI 采集](docs/openai-capture.md) |
+| 采集内的 Python 工具（`@kuma.tool`，0.11.1+） | [自定义 Agent 指南](docs/custom-agent.zh-CN.md) |
+| Java / 外部进程 Agent | [Java 示例](examples/java_agent/README.md) |
+| 已有 ATIF 轨迹 | [轨迹平台](docs/trajectory-platform.md) |
 
 ## 安装
 
@@ -29,10 +44,14 @@ python -m pip install --upgrade kuma-defuzex
 ```
 
 安装包名为 `kuma-defuzex`。导入和 `kuma` 命令都使用 `kuma`。
+Minor 升级只提醒、不自动安装；旧 API 与 key 保持兼容。版本说明见
+[发布说明](docs/releases.md)（0.11.1 增加 `@kuma.tool` 与可选的 `tool_result`
+`arguments`）。
 
 ## 快速开始
 
-用自带示例确认安装成功。不需要账号、API Key、Docker 或网络：
+**安装自检。** 这里只跑自带的规则打分示例——不是轨迹采集或评审。不需要账号、
+API Key、Docker 或网络：
 
 ```bash
 kuma quickstart
@@ -44,13 +63,18 @@ Score: 100/100
 Reason: Output exactly matched the published rule.
 ```
 
-这只检查自带示例。要记录你自己的 Agent，请采集一条轨迹。
+自检通过后，请用下面的步骤采集你自己的 Agent 轨迹。
 
 ## 采集一条轨迹
 
-<img src="docs/assets/kuma-calls-light.svg" width="1440" alt="在本地记录一次执行，检查轨迹，再按需发起远程评审。">
+<img src="docs/assets/kuma-calls-light.svg" width="1440" alt="采集一次运行，检查轨迹，发起远程评审得到标注结论，再把改进思路用到下一轮。">
 
-以 LangGraph 为例，先安装采集扩展。下面的 `my_agent` 是你已初始化的 Agent，任务文本换成本次实际输入。
+**怎么工作。** 采集记下你的 Agent 已经做过的事。你先检查本地轨迹，再按需上传做远程评审。
+评审返回标注结论与具体改进思路——不是一堆原始 span 仪表盘。把这些发现回灌到下一轮运行。
+仅采集不会产生 Judge 费用；评审是显式的第二步。
+
+安装与框架匹配的采集扩展，然后装饰你已经在调用的函数。下面的 `my_agent` 是你已初始化的
+Agent，任务文本换成本次实际输入。
 
 ```bash
 python -m pip install "kuma-defuzex[capture-langgraph]"
@@ -60,19 +84,29 @@ python -m pip install "kuma-defuzex[capture-langgraph]"
 from kuma import capture
 
 task = "本次运行当时收到的原始任务。"
+
+@capture(task, framework="langgraph", persist="local")
+def run():
+    return my_agent.invoke({"messages": [("user", task)]})
+```
+
+需要打印采集 id 时，用同一个 API 的上下文管理器：
+
+```python
 with capture(task, framework="langgraph", persist="local") as recorded:
     answer = my_agent.invoke({"messages": [("user", task)]})
 print(recorded.capture_id)
 ```
 
-如果 LangGraph 的状态包含大表格或图片，请在评审前检查导出的轨迹是否保留了模型调用。默认采集可能因大小限制丢失内容，详见 [#189](https://github.com/DefuzeX-AI/KUMA-DefuzeX/issues/189) 和[可选的 GenAI 采集方式](docs/genai-capture.md)。
+两种写法选一种即可。其他框架见[集成一览](#集成一览)。
 
-也可以给现有函数加上 `@capture(task, framework="langgraph", persist="local")` 装饰器。两种写法选一种即可。
+如果 LangGraph 的状态包含大表格或图片，请在评审前检查导出的轨迹是否保留了模型调用。
+默认采集可能因大小限制丢失内容，详见 [#189](https://github.com/DefuzeX-AI/KUMA-DefuzeX/issues/189)
+和[可选的 GenAI 采集方式](docs/genai-capture.md)。
 
 结束后将已观察到的内容以明文保存到工作区外的本地文件。新采集不再隐式运行
 内置凭据／PII 脱敏；用 `mask_spans` 选择替换或删除 span 字段，用 `@block`
-排除函数及其动态子调用的采集。它们不修改实际 provider 请求，也不等于跨调用
-返回值的污点追踪。本地采集、保存、导出和 ATIF 派生无需登录。
+排除函数及其动态子调用的采集。本地采集、保存、导出和 ATIF 派生无需登录。
 
 上传前可以先导出并检查本地明文。将下面的 ID 换成上一步打印的值。
 
@@ -82,7 +116,9 @@ python -m kuma captures export cap_REPLACE_WITH_PRINTED_ID --output capture.json
 
 ## 评审刚才的轨迹
 
-评审本地采集时，设置具有 `sdk:observe` 和 `judge:run` 权限的 `KUMA_API_KEY`。浏览器上传授权不包含评审权限。以下两种方式**二选一**，都会明确允许本次操作发送原文，请先确认内容可以上传。
+评审本地采集时，设置具有 `sdk:observe` 和 `judge:run` 权限的 `KUMA_API_KEY`。
+浏览器上传授权不包含评审权限。以下两种方式**二选一**，都会明确允许本次操作发送原文，
+请先确认内容可以上传。
 
 ```sh
 python -m kuma review cap_REPLACE_WITH_PRINTED_ID --no-redact-sensitive --output review.json
@@ -97,7 +133,23 @@ client = KumaClient(timeout=30)
 review = client.review(recorded.capture_id, redact_sensitive=False)
 ```
 
-仅完成且校验通过的评审才会结算 Judge 费用。评审完成不代表 Agent 通过。已经上传的轨迹可用 trace ID。超时后保持原输入、请求键、预算、原文和媒体选项不变。传入已有的原生 L1 操作 UUID 只查询状态。`--retry` 会选择另一次可单独计费的评审。详见[评审指南](docs/trajectory-platform.md)和[采集隐私设置](docs/capture-lifecycle.md#explicit-original-content)。
+仅完成且校验通过的评审才会结算 Judge 费用。评审完成不代表 Agent 通过。已经上传的轨迹可用
+trace ID。超时后保持原输入、请求键、预算、原文和媒体选项不变。传入已有的原生 L1 操作 UUID
+只查询状态。`--retry` 会选择另一次可单独计费的评审。详见[评审指南](docs/trajectory-platform.md)
+和[采集隐私设置](docs/capture-lifecycle.md#explicit-original-content)。
+
+**未通过时长什么样**（脱敏示意；字段名见
+[Judge 评估](docs/judge-assessment.md)）：
+
+```text
+status: issue
+explanation: Tool inspect_object returned width only; the task also required
+  height and depth, and no later step supplied them.
+step turn-1: Missing required dimensions in the observed tool result.
+```
+
+通过的报告会省略 explanation 字段。以结构化 issues 与 evidence gaps 为准；本地 explanation
+只是摘要，不是额外 finding。
 
 ## 可选：生成 Case
 
@@ -106,7 +158,16 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
   <img src="docs/assets/kuma-workflow-light.svg" width="1440" alt="可选的 Case 生成：生成 Case，逐个 Input 执行 Agent 并采集证据，再由 Judge 评估完整运行。只观察的模式不使用 Case 或 Judge。">
 </picture>
 
-需要可重复的测试任务时，可以用 KUMA 生成 Case，再由你的代码将每个 Input 交给 Agent 执行。难度和文件跟踪见 [SDK 指南](docs/sdk-guide.md)。
+需要 KUMA 生成的 Input、而不是 Agent 当时已经在做的任务时，再用这条路径。难度和文件跟踪见
+[SDK 指南](docs/sdk-guide.md)。
+
+上面的轨迹评审与 Official Case/Run Judge 分开计费。连接自定义 Agent 做 Case/Run
+（含离线示例与 `@kuma.tool`）：
+[自定义 Agent 指南](docs/custom-agent.zh-CN.md)
+（[English](docs/custom-agent.md)）。离线示例无需 Key 或模型。Official Case/Run Judge
+会在提交前于 stderr 报出每项 Evidence 字节与 1–4 Credits 及批次合计——见
+[档位与重放规则](docs/custom-agent.zh-CN.md#official-judge-fees)。
+旧版 SDK 的新官方 Judge 请求同样按服务端档位计价，但不会显示提交前预估。
 
 ## 下一步
 
@@ -115,6 +176,7 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
 | 本地采集与授权 | [采集指南](docs/capture-lifecycle.md) · [浏览器登录](docs/browser-login.md) · [本地观察](docs/observation.md) |
 | 接入 LangGraph、LangChain、OpenAI 或 Anthropic | [GenAI 接入](docs/genai-capture.md) |
 | 仅接入 OpenAI 客户端 | [OpenAI 采集](docs/openai-capture.md) |
+| 用 `@kuma.tool` 记录 Python 工具 | [自定义 Agent 指南](docs/custom-agent.zh-CN.md) |
 | 接入 Java Agent 并记录轨迹 | [Java 示例](examples/java_agent/README.md) |
 | 上传并评审已有轨迹 | [轨迹平台](docs/trajectory-platform.md) |
 | 读 Judge 报告 | [Judge 评估](docs/judge-assessment.md) |
@@ -131,7 +193,7 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
 
 ## 兼容与历史参考
 
-以下旧分析流程继续兼容；新接入请使用上面的统一入口。
+以下旧分析流程继续兼容；新接入请优先使用上面的采集 → 评审入口。
 
 0.3.10 版本新增可选的 Java／外部进程 Trace 采集，通过本地 OTLP 接入，并提供免费的两轮 Java 示例。原有 Run 和 Judge 流程保持兼容。详见[发布说明](docs/releases.md)。
 
@@ -140,8 +202,9 @@ review = client.review(recorded.capture_id, redact_sensitive=False)
 从 0.4.0 起，直接提交已有轨迹和原始任务要求，不用生成 Case 或重新运行 Agent。
 设置 `KUMA_API_KEY`，同一个 Key 需要 `sdk:observe`、`judge:run` 权限；
 不需要 DeepSeek、OpenRouter 或数据库 Key。
-
-上传 ATIF 前，请在根轨迹和每条嵌套子轨迹中填写非空的 `agent.name` 和 `agent.version`，每项最多 200 个字符。上传时的 `agent_version` 标签不能替代这两个字段。
+上传 ATIF 前，根轨迹与每个嵌套轨迹都必须声明非空的 `agent.name` 与 `agent.version`
+（各至多 200 字符）。上传标签 `agent_version` 不能替代这些字段。从本地采集派生 ATIF
+时可用 `capture_to_atif`。
 
 ```python
 from kuma import KumaClient
