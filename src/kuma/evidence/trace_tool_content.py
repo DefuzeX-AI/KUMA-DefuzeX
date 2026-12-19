@@ -11,6 +11,8 @@ from ..repository.privacy import redact_sensitive_json, scan_sensitive_json
 from ..repository.tool_capabilities import _plain_json
 from .runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES
 
+_TOO_LARGE = object()
+
 TOOL_CONTENT_KEYS = {
     "gen_ai.tool.call.arguments": "arguments",
     "gen_ai.tool.call.result": "result",
@@ -68,6 +70,8 @@ def normalize_tool_content(
         legacy ``allow_sensitive`` does not override it. Unsupported objects are
         never repr'd. Raw policy does not weaken graph, size or identity validation.
     """
+    if value is _TOO_LARGE:
+        return None, "size_limit"
     try:
         if type(value) is str:
             if len(value.encode("utf-8")) > RUNTIME_AGENT_OUTPUT_MAX_BYTES:

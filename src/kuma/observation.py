@@ -104,6 +104,7 @@ class ObservationSession:
             redact_sensitive=self._redact_sensitive,
         )
         self._lock = threading.RLock()
+        self._tool_futures: dict[Any, Any] = {}
         self._pending: set[tuple[int, int]] = set()
         self._anthropic_parents: set[tuple[int, int]] = set()
         self._state = "new"
@@ -123,6 +124,7 @@ class ObservationSession:
                 raise ConfigurationError(
                     "An observation session can only be entered once"
                 )
+            explicit_provider = self._provider is not None
             self._processor = attach(self._provider)
             self._provider = None
             self._state = "active"
@@ -130,7 +132,9 @@ class ObservationSession:
                 self._buffer.loss("user_blocked")
             self._started = time.monotonic()
             if self._processor is None:
-                self._buffer.loss("trace_capture_failed")
+                # Local tool spans need no provider. Empty sessions still fail at finish.
+                if explicit_provider:
+                    self._buffer.loss("trace_capture_failed")
             else:
                 with self._processor.lock:
                     self._processor.sessions.add(self)
@@ -151,6 +155,12 @@ class ObservationSession:
         with self._lock:
             if self._state != "active":
                 return None
+            # A Future can finish in the same tick, before its callback runs.
+            for done, future in tuple(self._tool_futures.items()):
+                future.remove_done_callback(done)
+                if future.done():
+                    done(future)
+            self._tool_futures.clear()
             self._state = "finishing"
             if self._processor is not None:
                 with self._processor.lock:

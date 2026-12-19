@@ -48,7 +48,7 @@ python -m pip install --upgrade kuma-defuzex
 
 The package name is `kuma-defuzex`. Imports and the `kuma` command use `kuma`.
 Minor upgrade reminders never install automatically; existing APIs and keys remain
-compatible. See [Releases](docs/releases.md) for 0.11.1 (`@kuma.tool` and optional
+compatible. See [Releases](docs/releases.md) for 0.11.2 (tool inputs, async outcomes and parent links), 0.11.1 (`@kuma.tool` and optional
 `tool_result` arguments) and earlier notes.
 
 ## Quick start
