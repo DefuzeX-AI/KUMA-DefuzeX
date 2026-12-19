@@ -23,6 +23,14 @@ Sync and async functions record a call ID, JSON arguments and defaults before ex
 
 If you already have JSON logs, a database or a custom tool dispatcher, export one task in time order. Map the recorded fields into events without rerunning the Agent. This example checks whether item A measures 80 mm.
 
+With 0.11.2, await tool results before leaving the session. You can use local
+tools without OpenTelemetry. Check `session.export()["reasons"]` before treating
+inputs as complete. An unsupported or oversized argument may be omitted while
+other arguments remain. The combined size limit still applies. A tuple parameter
+becomes a list. A nested business object is retained or omitted as a whole.
+Valid arguments previously lost alongside unsupported values may now be
+retained in plaintext. Apply masks before sharing.
+
 ## 1. Run locally without credentials
 
 Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.0`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.

@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import suppress
 from contextvars import ContextVar
 from functools import wraps
 from types import SimpleNamespace
 from typing import Any, ParamSpec, TypeVar, cast
 
+from ._json_values import canonical_text
 from .capture_block import CAPTURE_BLOCKED
 from .evidence.observation_otel import ACTIVE_OBSERVATION
-from .trajectory_events import _event
+from .evidence.runtime_contract import RUNTIME_AGENT_OUTPUT_MAX_BYTES as LIMIT
+from .evidence.trace_tool_content import _TOO_LARGE
+from .repository.tool_capabilities import _plain_json
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -32,54 +36,130 @@ def _receiver(wrapper: Callable, value: Any) -> bool:
     member = inspect.getattr_static(owner, wrapper.__name__, None)
     if isinstance(member, classmethod):
         return member.__func__ is wrapper
-    return member is wrapper
+    if isinstance(member, staticmethod):
+        return False
+    # Follow common method wrappers such as lru_cache without calling descriptors.
+    for _ in range(16):
+        if member is wrapper:
+            return True
+        member = inspect.getattr_static(member, "__wrapped__", None)
+        if member is None:
+            return False
+    return False
+
+
+def _project(values: dict, losses: set[str]) -> Any:
+    """Omit unsupported parameters individually, preserving the aggregate byte limit."""
+    # Keep arguments atomic: never remove entries inside a business object.
+    cleaned = {}
+    total = 2
+    for key, value in values.items():
+        try:
+            if type(value) is tuple:
+                value = list(value)
+            if type(value) is str and len(value) > LIMIT:
+                losses.add("size_limit")
+                continue
+            item = _plain_json(value, depth=1)
+            size = len(canonical_text({key: item}, ascii=True)) - 2
+            if size + 2 > LIMIT:
+                losses.add("size_limit")
+                continue
+            canonical_text(item, ascii=False).encode("utf-8")
+            total += size + int(bool(cleaned))
+            if total > LIMIT:
+                losses.add("size_limit")
+                return _TOO_LARGE
+            cleaned[key] = item
+        except Exception:
+            losses.add("invalid")
+    if not cleaned and losses:
+        return _TOO_LARGE if "size_limit" in losses else _INVALID
+    return cleaned
+
+
+def _bind(
+    wrapper: Callable, signature: inspect.Signature, args: tuple, kwargs: dict
+) -> dict:
+    """Resolve defaults, variadic parameters and method binding."""
+    bound = signature.bind(*args, **kwargs)
+    bound.apply_defaults()
+    values = bound.arguments
+    for index, (name, param) in enumerate(signature.parameters.items()):
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            items = values[name]
+            if index == 0 and items and _receiver(wrapper, items[0]):
+                items = items[1:]
+            values[name] = list(items)
+        elif (
+            index == 0
+            and param.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            and _receiver(wrapper, values[name])
+        ):
+            del values[name]
+    return values
 
 
 def _snapshot(
-    wrapper: Callable, signature: inspect.Signature, args: tuple, kwargs: dict
+    wrapper: Callable,
+    signature: inspect.Signature,
+    args: tuple,
+    kwargs: dict,
+    session: Any,
 ) -> Any:
     """Detach actual inputs before the tool can mutate them."""
     try:
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        values = bound.arguments
-        for index, (name, param) in enumerate(signature.parameters.items()):
-            if param.kind == inspect.Parameter.VAR_POSITIONAL:
-                items = values[name]
-                if index == 0 and items and _receiver(wrapper, items[0]):
-                    items = items[1:]
-                values[name] = list(items)
-            elif (
-                index == 0
-                and param.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
-                and _receiver(wrapper, values[name])
-            ):
-                del values[name]
-        return _event(values)
+        values = _bind(wrapper, signature, args, kwargs)
+        losses = set()
+        for key, param in signature.parameters.items():
+            if param.kind == inspect.Parameter.VAR_KEYWORD and values[key]:
+                values[key] = _project(values[key], losses)
+                if values[key] is _INVALID or values[key] is _TOO_LARGE:
+                    del values[key]
+        cleaned = _project(values, losses)
+        if losses and type(cleaned) is dict:
+            with session._lock:
+                if session._state == "active":
+                    for loss in losses:
+                        session._buffer.loss("trace_tool_content_" + loss)
+        return cleaned
     except Exception:
         # The standard mapper reports invalid content without invoking repr.
         return _INVALID
 
 
-@contextmanager
-def _record(
-    wrapper: Callable, signature: inspect.Signature, args: tuple, kwargs: dict
-) -> Iterator[list]:
-    """Pair one registered start with its own completion even on cancellation."""
-    session = ACTIVE_OBSERVATION.get()
-    result: list[Any] = []
-    if session is None or session._state != "active" or CAPTURE_BLOCKED.get():
-        if session is not None and CAPTURE_BLOCKED.get():
-            session._block()
-        yield result
-        return
-    name = wrapper.__name__
+def _parent(session: Any) -> Any:
+    """Link only to a span registered in the same active observation."""
     outer = _PARENT.get()
-    parent = outer[1] if outer and outer[0] is session else None
+    if outer and outer[0] is session:
+        return outer[1]
+    if session._processor is not None:
+        with suppress(Exception):
+            from opentelemetry.trace import get_current_span
+
+            ctx = get_current_span().get_span_context()
+            with session._lock:
+                if ctx.is_valid and (ctx.trace_id, ctx.span_id) in session._pending:
+                    return ctx
+    return None
+
+
+def _start(
+    wrapper: Callable, signature: inspect.Signature, args: tuple, kwargs: dict
+) -> Any:
+    """Start one observation before executing the function, without exporting data."""
+    session = ACTIVE_OBSERVATION.get()
+    if session is None or session._state != "active":
+        return None
+    if CAPTURE_BLOCKED.get():
+        session._block()
+        return None
+    name = wrapper.__name__
+    parent = _parent(session)
     context = SimpleNamespace(
         trace_id=parent.trace_id if parent else uuid.uuid4().int,
         span_id=uuid.uuid4().int >> 64 or 1,
@@ -94,7 +174,7 @@ def _record(
     ).strip().upper() in {"SPAN_ONLY", "SPAN_AND_EVENT"}
     if content:
         attributes["gen_ai.tool.call.arguments"] = _snapshot(
-            wrapper, signature, args, kwargs
+            wrapper, signature, args, kwargs, session
         )
     span = SimpleNamespace(
         context=context,
@@ -109,23 +189,73 @@ def _record(
         start_time=time.time_ns(),
     )
     session._start(span)
-    token = _PARENT.set((session, context))
-    started = time.monotonic_ns()
+    return session, span, content, time.monotonic_ns()
+
+
+def _finish(record: tuple, ok: bool, value: Any = None) -> None:
+    """Retain a final value only on actual success."""
+    session, span, content, started = record
+    span.end_time = span.start_time + time.monotonic_ns() - started
+    span.status = SimpleNamespace(
+        status_code=SimpleNamespace(name="OK" if ok else "ERROR")
+    )
+    if ok and content:
+        # Encode literal text so JSON-looking strings keep their Python type.
+        if type(value) is str:
+            value = _TOO_LARGE if len(value) > LIMIT else json.dumps(value)
+        span.attributes["gen_ai.tool.call.result"] = value
+    session._end(span)
+
+
+async def _wait(record: tuple, awaitable: Any) -> Any:
+    """Bind parentage in the awaiting task, including cancellation and failure."""
+    token = _PARENT.set((record[0], record[1].context))
     try:
-        yield result
+        value = await awaitable
+    except BaseException:
+        _finish(record, False)
+        raise
     finally:
         _PARENT.reset(token)
-        span.end_time = span.start_time + time.monotonic_ns() - started
-        span.status = SimpleNamespace(
-            status_code=SimpleNamespace(name="OK" if result else "ERROR")
-        )
-        if content and result:
-            value = result[0]
-            # The mapper parses JSON wire strings. Preserve literal JSON-looking text.
-            attributes["gen_ai.tool.call.result"] = (
-                json.dumps(value) if type(value) is str else value
-            )
-        session._end(span)
+    _finish(record, True, value)
+    return value
+
+
+def _future_done(record: tuple, future: asyncio.Future) -> None:
+    """Observe completion while keeping the original Future and cancellation API."""
+    if future.cancelled():
+        _finish(record, False)
+        return
+    try:
+        value = future.result()
+    except BaseException:
+        _finish(record, False)
+    else:
+        _finish(record, True, value)
+
+
+def _complete(record: tuple, value: _R) -> _R:
+    """Defer asynchronous outcomes without turning a Future into a coroutine."""
+    if issubclass(type(value), asyncio.Future):
+        if value.done():
+            _future_done(record, value)
+        else:
+            session = record[0]
+
+            def done(future):
+                with session._lock:
+                    if session._tool_futures.pop(done, None) is not None:
+                        _future_done(record, future)
+
+            with session._lock:
+                if session._state == "active":
+                    session._tool_futures[done] = value
+                    value.add_done_callback(done)
+    elif inspect.isawaitable(value):
+        return cast(_R, _wait(record, value))
+    else:
+        _finish(record, True, value)
+    return value
 
 
 def tool(function: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -135,7 +265,9 @@ def tool(function: Callable[_P, _R]) -> Callable[_P, _R]:
         function: Python function or method. Decorate the underlying function.
 
     Returns:
-        A wrapper preserving the return value and propagating exceptions.
+        A wrapper preserving synchronous values and propagating exceptions.
+        Await deferred results inside the session. Asyncio Futures retain identity.
+        Other awaitables are wrapped to record the outcome at completion.
 
     Raises:
         TypeError: Generator tools require explicit recording after consumption.
@@ -160,20 +292,33 @@ def tool(function: Callable[_P, _R]) -> Callable[_P, _R]:
 
         @wraps(function)
         async def asynchronous(*args: _P.args, **kwargs: _P.kwargs) -> Any:
-            with _record(asynchronous, signature, args, kwargs) as result:
-                value = await function(*args, **kwargs)
-                result.append(value)
-                return value
+            record = _start(asynchronous, signature, args, kwargs)
+            if record is None:
+                return await function(*args, **kwargs)
+            try:
+                pending = function(*args, **kwargs)
+            except BaseException:
+                _finish(record, False)
+                raise
+            return await _wait(record, pending)
 
         asynchronous.__kuma_tool__ = True
         return cast(Callable[_P, _R], asynchronous)
 
     @wraps(function)
     def synchronous(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        with _record(synchronous, signature, args, kwargs) as result:
+        record = _start(synchronous, signature, args, kwargs)
+        if record is None:
+            return function(*args, **kwargs)
+        token = _PARENT.set((record[0], record[1].context))
+        try:
             value = function(*args, **kwargs)
-            result.append(value)
-            return value
+        except BaseException:
+            _finish(record, False)
+            raise
+        finally:
+            _PARENT.reset(token)
+        return _complete(record, value)
 
     synchronous.__kuma_tool__ = True
     return synchronous

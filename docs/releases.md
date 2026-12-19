@@ -6,6 +6,18 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.2 release notes
+
+- Python tool capture keeps valid parameters when a sibling cannot be serialized.
+  Top-level tuple arguments become lists. Unsupported or oversized values leave
+  explicit observation gaps. The combined argument limit still applies.
+- Local tools can complete without an OpenTelemetry provider and link to an
+  active parent observed in the same session. Failed explicit attachment and
+  empty observations still report missing coverage.
+- Await deferred tool results inside the capture. A synchronous dispatcher
+  returning a coroutine now records its eventual outcome. Asyncio Futures
+  keep their identity. Raw content is retained by default.
+
 ## 0.11.1 release notes
 
 - Decorate a Python function with `@kuma.tool` inside capture or observe to

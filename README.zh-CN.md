@@ -45,7 +45,7 @@ python -m pip install --upgrade kuma-defuzex
 
 安装包名为 `kuma-defuzex`。导入和 `kuma` 命令都使用 `kuma`。
 Minor 升级只提醒、不自动安装；旧 API 与 key 保持兼容。版本说明见
-[发布说明](docs/releases.md)（0.11.1 增加 `@kuma.tool` 与可选的 `tool_result`
+[发布说明](docs/releases.md)（0.11.2 修复工具参数、异步结果和追踪关联，0.11.1 增加 `@kuma.tool` 与可选的 `tool_result`
 `arguments`）。
 
 ## 快速开始
