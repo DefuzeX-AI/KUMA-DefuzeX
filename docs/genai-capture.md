@@ -1,8 +1,8 @@
 # Optional GenAI capture and OpenInference compatibility
 
-This source candidate is not in the published 0.7.5 package. Supported GenAI
+Supported GenAI
 integrations are OpenAI, LangChain, LangGraph and the bounded Anthropic Messages
-integration described below; release preparation targets 0.8.0.
+integration described below. These integrations are available in the 0.11 series.
 
 Install the matching `capture-genai-openai`, `capture-genai-langchain` or
 `capture-genai-langgraph` extra, or `capture-genai-anthropic` for Anthropic. These pin OpenTelemetry GenAI instrumentors
@@ -129,3 +129,11 @@ task success. Partial output remains available with the existing unconfirmed gap
 
 No extra login is required for local save/export/ATIF. Automatic raw upload still
 requires acknowledged user_rules_v1 consent; installing the extra grants nothing.
+
+## Local graph budget note (0.11.3)
+
+Observation collection prioritizes model/tool evidence over repeated chain state
+within the unchanged 5 MiB cap. Backend selection remains explicit; GenAI cannot
+prove that uninstrumented model calls did not occur. Compare retained counts and
+body statuses with actual execution. See [budgeting large graphs](observation.md#budgeting-large-graphs-0113)
+for the separate 4 MiB prepared-bundle limit and 3 MiB collection headroom.

@@ -99,8 +99,9 @@ Only the caller's span mask and `@block` transform/exclude observed content;
 finite JSON, body/aggregate limits and source identities remain enforced. Raw span
 attributes can be richer; resource/event and classic/protected/cloud rules remain
 separate. No file scan, hidden reasoning or unobserved tool execution is invented.
-Review retained content before sharing it. Optional model fields are omitted
-whole under budget pressure before removing spans; no body is partially truncated.
+Review retained content before sharing it. Under pressure the largest whole
+optional state/model/tool fields are omitted before dropping span identities;
+large tool results do not evict many small model messages. No body is partially truncated.
 Sampling, filtered attributes, unavailable bodies and incomplete topology remain
 visible in `reasons`, `capture_summary`, `dropped_count` and `truncated`.
 
@@ -137,6 +138,36 @@ Canonical export uses sorted keys, compact JSON, ASCII escaping and finite value
 Cloud history is a separate explicit protected feature; it does not gain raw
 permission from this local marker or mask. This local API never uploads on exit.
 
+## Budgeting large graphs (0.11.3)
+
+Local observations enforce the smaller of `limits.max_total_bytes` and 5 MiB,
+including the complete canonical JSON envelope and raw marker. Requesting 64 MiB
+does not increase this ceiling. Large non-boundary attributes (such as repeated
+chain state) compete with whole model input/output and tool argument/result fields
+by actual canonical size. State is released first when it can free enough room;
+otherwise the largest whole model/tool body is omitted and the remaining deficit
+is reconsidered before sacrificing another body. This preserves
+small messages, arguments, identity, error status and usage where possible. Omitted
+model fields or tool_content_status.arguments/result use existing `size_limit`,
+with their existing model/tool size-limit reason; original aliases are also removed.
+Existing reasons and dropped-field counts expose omissions; missing parents
+remain explicit topology gaps. Small observations are unchanged. Masking runs
+after collection and cannot recover discarded content; oversized masks fail closed.
+
+Actual model/tool loss emits a fixed nonfatal RuntimeWarning; warning-as-error
+does not replace application execution. Compare retained counts, field statuses
+and `capture_status`/`reasons` with actual calls. Uninstrumented activity cannot be
+inferred. Historical missing content cannot be restored. The optional GenAI backend
+can avoid repeated framework state but is not switched on automatically and does
+not guarantee capture for every client.
+
+Local 5 MiB is distinct from the existing 4 MiB prepared review bundle. For graphs
+intended for review, start with `TraceEvidenceLimits(max_total_bytes=3 * 1024 * 1024)`
+to reserve preparation overhead, keep bulky tables outside state, and mask
+unnecessary attributes. This is headroom, not a guarantee for arbitrary content;
+preparation still validates its independent limit locally. No server limit,
+upload consent, provider request or shared Run budget changes.
+
 ## Offline verification
 
 From the SDK source checkout with test dependencies installed:
@@ -149,3 +180,8 @@ PYTHONPATH=src KUMA_DISABLE_UPDATE_CHECK=1 python examples/local_observation.py
 Tests use real OTel span lifecycles and temporary local files, forbidding outbound
 socket connections during observation. Windows event-loop wakeup sockets are
 initialized before this assertion; no Backend/Core/model service is contacted.
+
+The existing public capture job installs `examples/requirements-instrumentation.txt`
+and sets `KUMA_RUN_INSTRUMENTATION_TESTS=1`; `python tools/verify_capture.py ObservationBudgetTests`
+runs the budget controls there. Base-only installations run the local core controls
+and explicitly skip OTel-dependent cases, without adding an SDK dependency.

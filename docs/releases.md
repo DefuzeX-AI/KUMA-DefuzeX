@@ -6,6 +6,17 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.3 release notes
+
+- Local observation budgets prefer shedding repeated state, then omit oversized
+  whole model/tool fields rather than many small messages or call identities.
+  Full raw envelopes stay under the unchanged 5 MiB cap.
+- Actual boundary losses produce a safe nonfatal warning. Inspect counts and
+  reasons; historical missing content cannot be recovered.
+- Review bundles retain their independent 4 MiB cap. See the observation guide
+  for 3 MiB collection headroom and optional GenAI limitations. Optional patch;
+  no automatic upgrade, provider change or new upload permission.
+
 ## 0.11.2 release notes
 
 - Python tool capture keeps valid parameters when a sibling cannot be serialized.

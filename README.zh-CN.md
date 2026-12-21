@@ -48,6 +48,9 @@ Minor 升级只提醒、不自动安装；旧 API 与 key 保持兼容。版本�
 [发布说明](docs/releases.md)（0.11.2 修复工具参数、异步结果和追踪关联，0.11.1 增加 `@kuma.tool` 与可选的 `tool_result`
 `arguments`）。
 
+0.11.3 在不提高本地 5 MiB 上限的前提下优先保留模型和工具证据。
+请参阅[预算与评审包限制](docs/observation.md#budgeting-large-graphs-0113)。
+
 ## 快速开始
 
 **安装自检。** 这里只跑自带的规则打分示例——不是轨迹采集或评审。不需要账号、

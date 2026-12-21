@@ -1075,5 +1075,12 @@ class RunNameConformance(unittest.TestCase):
                     other()
 
 
+# Reuse the public budget controls in the existing opt-in capture job, without
+# changing its installation, source coverage list or 100% threshold.
+ObservationBudgetTests = module_file(
+    "observation_budget_checks", ROOT / "tools" / "verify_review_fixes.py"
+).ObservationBudgetTests
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

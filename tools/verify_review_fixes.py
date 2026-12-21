@@ -963,5 +963,260 @@ class OtlpReceiverFixes(unittest.TestCase):
         self.assertLess(elapsed, 1.5)
 
 
+class ObservationBudgetTests(unittest.TestCase):
+    """Public local regressions for observation-only budget prioritization."""
+
+    def capture(self, *, budget=4096, body=160, state=9000):
+        """Run real ended spans with a late root and deterministic local bodies."""
+        if os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") != "1":
+            self.skipTest(
+                "set KUMA_RUN_INSTRUMENTATION_TESTS=1 for optional OTel capture"
+            )
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from kuma import observe
+        from kuma.evidence.trace import TraceEvidenceLimits
+
+        provider = TracerProvider(resource=Resource({}), shutdown_on_exit=False)
+        try:
+            tracer = provider.get_tracer("budget-regression")
+            with (
+                observe(
+                    tracer_provider=provider,
+                    limits=TraceEvidenceLimits(max_total_bytes=budget),
+                ) as session,
+                tracer.start_as_current_span(
+                    "root", attributes={"input.value": "x" * state}
+                ),
+                tracer.start_as_current_span(
+                    "model",
+                    attributes={
+                        "gen_ai.operation.name": "chat",
+                        "gen_ai.request.model": "synthetic",
+                        "input.value": "a" * body,
+                        "output.value": "b" * body,
+                    },
+                ),
+            ):
+                pass
+            return session.export()
+        finally:
+            provider.shutdown()
+
+    def test_late_root_preserves_messages(self):
+        doc = self.capture()
+        model = next(s for s in doc["spans"] if "model_content" in s)
+        self.assertEqual(model["model_content"]["input"]["status"], "present")
+        self.assertEqual(model["model_content"]["output"]["status"], "present")
+        self.assertIn("trace_attribute_filtered", doc["reasons"])
+
+    def test_full_raw_envelope_bound(self):
+        from kuma.evidence.trace_mapping import json_size
+
+        for budget in (2048, 4096, 8192):
+            with self.subTest(budget=budget):
+                doc = self.capture(budget=budget, body=1500)
+                self.assertEqual(doc["content_privacy"], "raw")
+                self.assertLessEqual(json_size(doc), budget)
+
+    def test_small_unchanged(self):
+        doc = self.capture(state=10)
+        self.assertEqual(doc["capture_status"], "complete")
+        self.assertEqual(doc["reasons"], [])
+
+    def test_warning_error_does_not_replace_execution(self):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            doc = self.capture(body=2000)
+        self.assertIn("trace_model_content_size_limit", doc["reasons"])
+
+    def test_tool_loss_warns_without_payload(self):
+        import warnings
+
+        from kuma import observe, tool
+        from kuma.evidence.trace import TraceEvidenceLimits
+
+        @tool
+        def lookup():
+            return "private-synthetic" * 1000
+
+        with warnings.catch_warnings(record=True) as notices:
+            warnings.simplefilter("always")
+            with observe(limits=TraceEvidenceLimits(max_total_bytes=2048)) as session:
+                lookup()
+        doc = session.export()
+        self.assertEqual(len(doc["spans"]), 1)
+        self.assertEqual(doc["spans"][0]["tool_content_status"]["result"], "size_limit")
+        self.assertIn("trace_tool_content_size_limit", doc["reasons"])
+        messages = [
+            str(item.message) for item in notices if item.category is RuntimeWarning
+        ]
+        self.assertEqual(len(messages), 1)
+        self.assertNotIn("private-synthetic", messages[0])
+
+    def test_legacy_redactor_stays_local(self):
+        from kuma.evidence.observation_capture import _redact_observed_span
+
+        for attrs in ({}, {"gen_ai.tool.call.arguments": {"email": "a@example.test"}}):
+            span = {
+                "attributes": attrs,
+                "model_content": {
+                    "input": {"status": "present", "value": "a@example.test"}
+                },
+                "tool_content_status": {"arguments": "present"},
+            }
+            safe, reasons = _redact_observed_span(span)
+            self.assertIn("trace_model_content_redacted", reasons)
+            self.assertNotIn("a@example.test", str(safe))
+            self.assertIn("a@example.test", str(span))
+        safe = {"attributes": {}, "name": "ordinary"}
+        self.assertEqual(_redact_observed_span(safe), (safe, set()))
+
+    def test_alias_omission_and_cached_bytes(self):
+        from kuma.evidence.observation_capture import ObservationBuffer
+        from kuma.evidence.trace import TraceEvidenceLimits
+        from kuma.evidence.trace_mapping import json_size
+
+        doc = self.capture(state=10)
+        span = next(s for s in doc["spans"] if "model_content" in s)
+        # Exercise a source alias on a detached normalized boundary, not user OTel data.
+        span["attributes"]["input.value"] = span["model_content"]["input"]["value"]
+        buffer = ObservationBuffer(TraceEvidenceLimits(), redact_sensitive=False)
+        buffer.spans.append(span)
+        buffer._sizes[buffer._identity(span)] = json_size(span)
+        buffer._span_bytes = json_size(span)
+        buffer._omit(next(c for c in buffer._candidates() if c[2] == "model"))
+        self.assertNotIn("input.value", span["attributes"])
+        self.assertEqual(buffer._content_size(), json_size(buffer.spans))
+        self.assertIn("trace_attribute_filtered", buffer.reasons)
+
+    def test_many_local_tools_and_exact_counts(self):
+        from kuma import observe, tool
+        from kuma.evidence.trace import TraceEvidenceLimits
+        from kuma.evidence.trace_mapping import json_size
+
+        @tool
+        def lookup(index):
+            return index
+
+        with observe(limits=TraceEvidenceLimits(max_total_bytes=8192)) as session:
+            for index in range(100):
+                lookup(index)
+        doc = session.export()
+        self.assertEqual(doc["capture_summary"]["observed_spans"], 100)
+        self.assertEqual(doc["capture_summary"]["retained_spans"], len(doc["spans"]))
+        self.assertLessEqual(json_size(doc), 8192)
+
+    def test_tool_alias_candidate_is_not_counted_twice(self):
+        from kuma import observe, tool
+        from kuma.evidence.observation_capture import ObservationBuffer
+        from kuma.evidence.trace import TraceEvidenceLimits
+        from kuma.evidence.trace_mapping import json_size
+
+        @tool
+        def lookup():
+            return "result"
+
+        with observe() as session:
+            lookup()
+        span = session.export()["spans"][0]
+        span["attributes"]["output.value"] = "result"
+        buffer = ObservationBuffer(TraceEvidenceLimits(), redact_sensitive=False)
+        buffer.spans.append(span)
+        buffer._sizes[buffer._identity(span)] = json_size(span)
+        buffer._span_bytes = json_size(span)
+        candidates = buffer._candidates()
+        buffer._omit(next(c for c in candidates if c[2:] == ("tool", "result")))
+        fields = buffer.fields
+        buffer._omit(next(c for c in candidates if c[2:] == ("state", "output.value")))
+        self.assertEqual(buffer.fields, fields)
+        self.assertEqual(buffer._content_size(), json_size(buffer.spans))
+
+    def test_review_preparation_headroom(self):
+        from kuma.trajectory_capture import prepare_observation
+        from kuma.trajectory_requirements import requirements_template
+
+        rules = requirements_template()
+        rules.update(
+            name="Local graph", version="1", objective="Inspect recorded calls."
+        )
+        rules["success_criteria"] = [
+            {
+                "id": "calls",
+                "description": "Inspect the recorded calls.",
+                "priority": "required",
+                "evidence_expected": ["Recorded model input and output"],
+            }
+        ]
+        doc = self.capture(budget=3 * 1024 * 1024, state=910000)
+        prepared = prepare_observation(doc, rules)
+        self.assertTrue(prepared["bundle"]["events"])
+
+    @unittest.skipUnless(
+        os.environ.get("KUMA_RUN_INSTRUMENTATION_TESTS") == "1",
+        "requires optional capture instrumentation",
+    )
+    def test_pressure_work_is_bounded_and_keeps_small_boundaries(self):
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from kuma import observe
+        from kuma.evidence import observation_capture as buffers
+        from kuma.evidence.trace import TraceEvidenceLimits
+
+        provider = TracerProvider(resource=Resource({}), shutdown_on_exit=False)
+        self.addCleanup(provider.shutdown)
+        tracer = provider.get_tracer("pressure")
+        with observe(
+            tracer_provider=provider, limits=TraceEvidenceLimits(max_total_bytes=128000)
+        ) as session:
+            for _ in range(32):
+                with tracer.start_as_current_span(
+                    "node", attributes={f"f_{i}": "m" * 68 for i in range(32)}
+                ):
+                    pass
+            with tracer.start_as_current_span(
+                "chat",
+                attributes={
+                    "gen_ai.operation.name": "chat",
+                    "input.value": "small input",
+                    "output.value": "small output",
+                },
+            ):
+                pass
+            with patch.object(
+                buffers, "json_size", wraps=buffers.json_size
+            ) as measured:
+                for i in range(2):
+                    with tracer.start_as_current_span(
+                        "lookup",
+                        attributes={
+                            "gen_ai.operation.name": "execute_tool",
+                            "gen_ai.tool.name": "lookup",
+                            "gen_ai.tool.call.id": str(i),
+                            "gen_ai.tool.call.arguments": '{"i": 1}',
+                            "gen_ai.tool.call.result": "result" * 16000,
+                        },
+                    ):
+                        pass
+            self.assertLess(measured.call_count, 32 * 32 * 15)
+        doc = session.export()
+        tools = [s for s in doc["spans"] if "tool_content_status" in s]
+        models = [s for s in doc["spans"] if "model_content" in s]
+        self.assertEqual(len(tools), 2)
+        self.assertEqual(len(models), 1)
+        self.assertTrue(
+            all(s["tool_content_status"]["arguments"] == "present" for s in tools)
+        )
+        self.assertEqual(
+            sorted(s["tool_content_status"]["result"] for s in tools),
+            ["present", "size_limit"],
+        )
+        self.assertEqual(models[0]["model_content"]["input"]["status"], "present")
+
+
 if __name__ == "__main__":
     unittest.main()
