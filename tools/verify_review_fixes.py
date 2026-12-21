@@ -224,7 +224,9 @@ class EvidenceFixes(unittest.TestCase):
         self.assertNotIn("bundle.js", names)
 
     def test_observation_size_cache_tracks_removals(self):
-        buffer = ObservationBuffer(limits=None)
+        from kuma.evidence.trace import TraceEvidenceLimits
+
+        buffer = ObservationBuffer(limits=TraceEvidenceLimits())
         for index in range(4):
             span = {
                 "trace_id": "a" * 32,
