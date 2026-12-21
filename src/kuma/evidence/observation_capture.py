@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+from collections import deque
+from dataclasses import replace
 from typing import Any
 
 from ..capture_privacy import redact_capture_json
 from .trace import _capture_summary, _span_priority, _topology_closed
 from .trace_mapping import SpanMappingError, json_size, map_span
-from .trace_model_content import omit_largest_model_body
+from .trace_model_content import model_source_keys
 
 MAX_OBSERVATION_BYTES = 5 * 1024 * 1024
 
@@ -79,7 +81,9 @@ class ObservationBuffer:
             redact_sensitive: Strict bool, default True. False explicitly retains original
                 bounded content for this operation only; existing redaction cannot be undone.
         """
-        self.limits = limits
+        self.limits = replace(
+            limits, max_total_bytes=min(limits.max_total_bytes, MAX_OBSERVATION_BYTES)
+        )
         self.redact_sensitive = redact_sensitive
         self.spans: list[dict[str, Any]] = []
         self.observed = 0
@@ -90,23 +94,76 @@ class ObservationBuffer:
         # one span serialization instead of re-serializing the whole buffer.
         self._sizes: dict[tuple[str, str], int] = {}
         self._span_bytes = 0
+        self.boundary_lost = False
+
+    def _refresh(self, span: dict[str, Any]) -> None:
+        """Update only one mutated span's cached canonical size."""
+        key = self._identity(span)
+        size = json_size(span)
+        self._span_bytes += size - self._sizes[key]
+        self._sizes[key] = size
+
+    def _candidates(self) -> list:
+        """Measure each optional field once per pressure event, largest first.
+
+        Compare whole model/tool bodies with repeated state rather than sacrifice
+        many small messages for one large result. Identity, usage and error span
+        metadata remain; no fragment is presented as a complete body.
+        """
+        candidates = []
+        for span in self.spans:
+            attrs = span["attributes"]
+            protected = model_source_keys(attrs) if "model_content" in span else set()
+            for key, value in attrs.items():
+                if (
+                    key in protected
+                    or key.startswith(
+                        ("gen_ai.usage.", "llm.token_count.", "gen_ai.token.usage.")
+                    )
+                    or key
+                    in {
+                        "gen_ai.operation.name",
+                        "gen_ai.request.model",
+                        "gen_ai.response.model",
+                        "llm.model_name",
+                        "openinference.span.kind",
+                        "gen_ai.tool.name",
+                        "gen_ai.tool.type",
+                        "gen_ai.tool.call.id",
+                        "gen_ai.tool.call.arguments",
+                        "gen_ai.tool.call.result",
+                    }
+                ):
+                    continue
+                candidates.append((json_size({key: value}), span, "state", key))
+            for direction in ("input", "output"):
+                field = span.get("model_content", {}).get(direction, {})
+                if field.get("status") in {"present", "redacted"}:
+                    candidates.append((json_size(field), span, "model", direction))
+            for direction in ("arguments", "result"):
+                key = "gen_ai.tool.call." + direction
+                if key in attrs:
+                    candidates.append(
+                        (json_size({key: attrs[key]}), span, "tool", direction)
+                    )
+        return sorted(candidates, key=lambda item: item[0], reverse=True)
 
     def _identity(self, span: dict[str, Any]) -> tuple[str, str]:
+        """Return the actual trace/span coordinate used by the byte cache."""
         return span["trace_id"], span["span_id"]
 
     def _content_size(self) -> int:
         """Return ``json_size(self.spans)`` from the cached per-span sizes."""
         return 2 + self._span_bytes + max(0, len(self.spans) - 1)
 
-    def _resize(self) -> None:
-        """Recompute cached sizes after spans were changed in place."""
-        self._sizes = {self._identity(s): json_size(s) for s in self.spans}
-        self._span_bytes = sum(self._sizes.values())
-
     def loss(self, reason: str, *, count: int = 0) -> None:
         """Record unavailable spans and a stable mapper/lifecycle reason."""
         self.observed = min(999_999_999, self.observed + count)
         self.reasons.add(reason)
+        self.boundary_lost |= reason in {
+            "trace_model_content_size_limit",
+            "trace_tool_content_size_limit",
+        }
         self.truncated = True
 
     def add(self, span: Any) -> None:
@@ -114,8 +171,8 @@ class ObservationBuffer:
 
         Called inside the session lock. Raw local mapping keeps bounded richer span
         attributes; classic/protected, resource and event contracts stay unchanged.
-        Sampling retains higher-priority boundaries, then budget
-        fitting omits optional model bodies before whole spans.
+        Sampling favors actual boundaries. Byte pressure omits whole largest
+        state/model/tool fields before dropping calls, without touching Run policy.
         """
         self.observed = min(999_999_999, self.observed + 1)
         try:
@@ -139,6 +196,10 @@ class ObservationBuffer:
             return
         self.fields = min(999_999_999, self.fields + drops)
         self.reasons.update(reasons)
+        self.boundary_lost |= bool(
+            reasons
+            & {"trace_model_content_size_limit", "trace_tool_content_size_limit"}
+        )
         self.truncated |= truncated
         identity = (mapped["trace_id"], mapped["span_id"])
         if identity in self._sizes:
@@ -151,31 +212,74 @@ class ObservationBuffer:
             self._remove_low_priority()
             self.loss("trace_span_limit")
             self.reasons.add("trace_span_sampled")
-        while self._content_size() > min(
-            self.limits.max_total_bytes, MAX_OBSERVATION_BYTES
-        ):
-            self._reduce()
+        self._fit(self.limits.max_total_bytes)
 
     def _remove_low_priority(self) -> None:
-        """Reuse Trace sampling rank and avoid removing retained parents first."""
+        """Remove non-boundaries before calls, then use existing topology rank."""
         parents = {s["parent_span_id"] for s in self.spans}
-        worst = max(self.spans, key=lambda span: _span_priority(span, parents))
+        worst = max(
+            self.spans,
+            key=lambda span: (
+                not ("model_content" in span or "tool_content_status" in span),
+                _span_priority(span, parents),
+            ),
+        )
+        self.boundary_lost |= "model_content" in worst or "tool_content_status" in worst
         self.spans.remove(worst)
         self._span_bytes -= self._sizes.pop(self._identity(worst))
 
-    def _reduce(self) -> None:
-        """Reduce a nonempty over-budget buffer by one whole field or span.
-
-        Both callers first prove that serialized content exceeds its positive
-        budget; bounded metadata alone fits the minimum observation budget.
-        """
-        if omit_largest_model_body(self.spans):
-            self._resize()
-            self.fields = min(999_999_999, self.fields + 1)
-            self.reasons.add("trace_model_content_size_limit")
-        else:
+    def _fit(self, budget: int) -> None:
+        """Fit a pressure event with one candidate scan, retaining cached sizes."""
+        if self._content_size() <= budget:
+            return
+        measured = self._candidates()
+        state = deque(c for c in measured if c[2] == "state")
+        bodies = deque(c for c in measured if c[2] != "state")
+        # Shed state first only when it can actually make room. Otherwise one
+        # large body is preferable to scanning away every small metadata field.
+        state_bytes = sum(c[0] - 2 for c in state)
+        while self._content_size() > budget:
+            if state and (not bodies or state_bytes >= self._content_size() - budget):
+                candidate = state.popleft()
+                state_bytes -= candidate[0] - 2
+            elif bodies:
+                candidate = bodies.popleft()
+            else:
+                candidate = None
+            if candidate:
+                self._omit(candidate)
+                continue
             self._remove_low_priority()
             self.loss("trace_byte_limit")
+
+    def _omit(self, candidate: tuple) -> None:
+        """Omit one complete detached field and its aliases with exact loss counts."""
+        _, span, kind, direction = candidate
+        if kind == "state":
+            if direction not in span["attributes"]:
+                return
+            del span["attributes"][direction]
+            aliases = set()
+            self.loss("trace_attribute_filtered")
+        elif kind == "model":
+            span["model_content"][direction] = {"status": "size_limit"}
+            aliases = model_source_keys(span["attributes"])
+            self.loss("trace_model_content_size_limit")
+        else:
+            key = "gen_ai.tool.call." + direction
+            del span["attributes"][key]
+            span["tool_content_status"][direction] = "size_limit"
+            aliases = {
+                "input.value" if direction == "arguments" else "output.value"
+            } & span["attributes"].keys()
+            self.loss("trace_tool_content_size_limit")
+        for key in aliases:
+            del span["attributes"][key]
+        if aliases:
+            self.fields = min(999_999_999, self.fields + len(aliases))
+            self.loss("trace_attribute_filtered")
+        self.fields = min(999_999_999, self.fields + 1)
+        self._refresh(span)
 
     def finish(self, metadata: dict[str, Any]) -> dict[str, Any]:
         """Close topology and bound the entire export, including JSON overhead.
@@ -192,11 +296,12 @@ class ObservationBuffer:
             if lost:
                 self.loss("trace_topology_partial")
             result = self._export(metadata)
-            if json_size(result) <= min(
+            shell = dict(result, spans=[])
+            if json_size(shell) - 2 + self._content_size() <= min(
                 MAX_OBSERVATION_BYTES, self.limits.max_total_bytes
             ):
                 return copy.deepcopy(result)
-            self._reduce()
+            self._fit(self.limits.max_total_bytes - (json_size(shell) - 2))
 
     def _export(self, metadata: dict[str, Any]) -> dict[str, Any]:
         """Build the shared capture accounting around identity-free metadata."""
@@ -205,6 +310,7 @@ class ObservationBuffer:
         degraded = bool(reasons or dropped or self.truncated)
         return {
             **metadata,
+            **({"content_privacy": "raw"} if not self.redact_sensitive else {}),
             "spans": sorted(
                 self.spans,
                 key=lambda s: (s["start_time_unix_nano"], s["trace_id"], s["span_id"]),

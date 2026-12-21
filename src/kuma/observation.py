@@ -203,6 +203,14 @@ class ObservationSession:
                     RuntimeWarning,
                     stacklevel=2,
                 )
+        if self._buffer.boundary_lost:
+            with suppress(Exception):
+                warnings.warn(
+                    "KUMA omitted model or tool evidence under capture limits. "
+                    "Inspect capture_status, reasons and retained call counts before review.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         return result
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
