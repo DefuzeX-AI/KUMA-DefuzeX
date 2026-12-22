@@ -24,12 +24,15 @@ FIXES = {
     "atif_events_rejected": "Validate the original ATIF with atif_events. Supply declared agent identity and valid steps; use an explicit local raw mode only when already recorded.",
     "input_invalid": "Use finite UTF-8 JSON with unique keys, depth at most 32 and a supported envelope.",
     "native_event_fields_invalid": "Use the existing native event constructors for known tool/terminal fields. Preserve unknown facts rather than coercing them.",
+    "message_role_invalid": "Use user_message, agent_message, assistant_message or system_message, or event=message with an explicit role user/agent/assistant/system. Conflicting roles are not inferred.",
+    "message_content_invalid": "Record actual nonblank string text in message or content. If both exist they must agree exactly. Preserve structured or conflicting originals and map their observed text explicitly; do not stringify or invent a reply.",
     "context_required": "Supply the actual task with native events, or the original standard ATIF source. Missing preparation context is not inferred.",
     "input_unavailable": "Select an existing regular local file. Do not use links or network paths.",
     "input_limit": "Export a smaller bounded local trace. Keep original data separately.",
     "format_unsupported": "Export a saved KUMA capture, standard ATIF, or task/events bundle. Map fields explicitly.",
     "task_missing": "Record the actual user task or user turn. Do not reconstruct it from model history.",
-    "reply_missing": "Record the actual model reply at completion. Preserve failure when no reply was produced.",
+    "reply_missing": "Record the actual final reply when produced. Preserve failure when no reply was produced.",
+    "reply_unverified": "No final reply can be verified from this recording. Tool results alone do not establish conversational text. If a reply was produced, record explicit native user/agent messages, standard ATIF steps or a captured model output. For tool-only work, retain this scope limitation; do not invent a reply.",
     "reply_structured": "Inspect the original structured output and map observed text only. Keep media and reasoning intact.",
     "reply_serialized_container": "This looks like a serialized GenAI message container. Inspect the original capture and re-export. Do not rewrite historical text by guessing.",
     "atif_events_require_source": "Check the original standard ATIF JSON instead of its prepared atif.step event wrapper. Do not invent native events or terminal states.",
@@ -46,7 +49,7 @@ FIXES = {
     "tool_status_unknown": "Record a strict boolean ok when the native result outcome is known. Do not assume success.",
     "terminal_missing": "Record the actual terminal state for the native event sequence.",
     "capture_gap": "Inspect original capture counts and omission markers. Fix collection and recapture; do not invent history.",
-    "events_uninterpreted": "Map your recorded fields to standard events or ATIF. No application aliases are inferred.",
+    "events_uninterpreted": "This event is outside the supported native message/tool/terminal contract. Its content and display cannot be verified. Map actual text to explicit native messages or standard ATIF user/agent steps, or use captured model/tool boundaries. Preserve the original event; no application aliases are inferred.",
     "findings_limit": "Check a smaller trace segment, preserving its task and call coordinates.",
 }
 
@@ -64,6 +67,7 @@ class _Check:
         self.findings = []
         self.native_prefix = "/events"
         self.admission_scope = "none"
+        self.evidence_scope = "none"
 
     def add(self, code, location):
         """Record a closed code and a schema-owned location, never source values."""
@@ -87,6 +91,7 @@ class _Check:
             "status": "invalid" if invalid else "gaps" if exit_code else "pass",
             "exit_code": exit_code,
             "admission_scope": self.admission_scope,
+            "evidence_scope": self.evidence_scope,
             "default_upload_preflight_checked": self.admission_scope
             in {"capture_default_preflight", "default_submission_preflight"},
             "findings": self.findings,
@@ -161,6 +166,7 @@ def _capture(check, value):
     from .capture_store import validate_capture
 
     validate_capture(value)
+    check.evidence_scope = "capture_model_tool_boundaries"
     activity, seen, models = False, set(), []
     for index, span in enumerate(value["observation"]["spans"]):
         loc = f"/observation/spans/{index}"
@@ -173,6 +179,8 @@ def _capture(check, value):
             _tool_span(check, span, loc, seen)
     if not activity:
         check.add("reply_missing", "/observation/spans")
+    elif not models and value["observation"]["execution_status"] == "completed":
+        check.add("reply_unverified", "/observation/spans")
     if models and all(_proposal_only(s) for s in models):
         check.add("reply_missing", "/observation/spans")
     reasons = set(value["observation"]["reasons"])
@@ -259,6 +267,7 @@ def _atif_results(check, step, loc, calls, results):
 
 def _atif(check, value, location=""):
     """Check ATIF call/result relationships per declared trajectory scope."""
+    check.evidence_scope = "atif_conversation_and_tools"
     calls, results = {}, set()
     user, reply = False, False
     for index, step in enumerate(value["steps"]):
@@ -335,31 +344,92 @@ def _native_tool(check, event, loc, calls, results):
         calls[identity] = (loc, event)
 
 
+_MESSAGE_ROLES = {
+    "user_message": "user",
+    "agent_message": "agent",
+    "assistant_message": "assistant",
+    "system_message": "system",
+}
+
+
+def _native_message(check, event, loc):
+    """Read only the explicit native message contract without aliases or text coercion."""
+    role = _MESSAGE_ROLES.get(event["event"], event.get("role"))
+    if role not in ("user", "agent", "assistant", "system") or (
+        "role" in event and event["role"] != role
+    ):
+        check.add("message_role_invalid", loc)
+        return None
+    fields = [event[key] for key in ("message", "content") if key in event]
+    if not fields or not all(_text(field) and field == fields[0] for field in fields):
+        check.add("message_content_invalid", loc)
+        return None
+    if role in {"agent", "assistant"} and _serialized_reply(fields[0]):
+        check.add(
+            "reply_serialized_container",
+            loc + ("/message" if "message" in event else "/content"),
+        )
+    return role
+
+
+def _native_completion(check, events):
+    """Keep the original user context but close reply evidence at each turn boundary."""
+    conversation, user, reply = False, False, False
+    start = 0
+    for index, event in enumerate(events):
+        loc = check.native_prefix + f"/{index}"
+        if event["event"] == "turn_finished":
+            state = event.get("terminal_state")
+            if state not in ("COMPLETED", "FAILED"):
+                check.add("native_event_fields_invalid", loc)
+                continue
+            if state == "COMPLETED" and not reply:
+                check.add("reply_missing" if conversation else "reply_unverified", loc)
+            start, reply = index + 1, False
+        elif event["event"] in _MESSAGE_ROLES or event["event"] == "message":
+            conversation = True
+            check.evidence_scope = "native_messages_and_tools"
+            role = _native_message(check, event, loc)
+            if role == "user":
+                user, reply = True, False
+            elif role in {"agent", "assistant"}:
+                reply = True
+    if conversation and not user:
+        check.add("task_missing", check.native_prefix or "/")
+    if start < len(events):
+        check.add("terminal_missing", check.native_prefix + f"/{start}")
+
+
 def _events(check, value):
-    """Inspect bounded explicit native events without guessing application field aliases."""
+    """Inspect every native event; tool evidence never certifies a conversational reply.
+
+    Unknown application events remain legal generic upload data, but each gets a
+    content-free quality gap at its actual coordinate. Failed/interrupted work
+    is not required to invent a final reply. No alias or reason for missing data
+    is inferred, and formal admission remains owned by the canonical validators.
+    """
+    check.evidence_scope = "native_tool_execution"
     events = value["events"]
     calls, results = {}, set()
-    known, terminal = False, False
+    known = False
     for index, event in enumerate(events):
         loc = check.native_prefix + f"/{index}"
         kind = event["event"]
-        if kind == "turn_finished":
-            if event.get("terminal_state") not in ("COMPLETED", "FAILED"):
-                check.add("native_event_fields_invalid", loc)
-            else:
-                terminal = True
-        if kind in ("tool_call", "tool_result"):
+        if kind in _MESSAGE_ROLES or kind == "message":
+            known = True
+        elif kind in ("tool_call", "tool_result"):
             known = True
             try:
                 _native_tool(check, event, loc, calls, results)
             except ValueError:
                 check.add("native_event_fields_invalid", loc)
+        elif kind != "turn_finished":
+            check.add("events_uninterpreted", loc)
     for identity in (key for key in calls if key not in results):
         check.add("tool_call_unresolved", calls[identity][0])
     if not known:
         check.add("events_uninterpreted", check.native_prefix or "/")
-    if not terminal:
-        check.add("terminal_missing", check.native_prefix or "/")
+    _native_completion(check, events)
 
 
 def _event_quality(check, events, prefix):
@@ -545,6 +615,7 @@ def _run(args):
     else:
         print("Trace check: " + report["status"])
         print("Canonical local scope: " + report["admission_scope"])
+        print("Recorded evidence scope: " + report["evidence_scope"])
         print("Task success and authenticity are not evaluated.")
         for finding in report["findings"]:
             print(finding["code"] + " " + finding["location"] + " - " + finding["fix"])

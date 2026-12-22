@@ -76,6 +76,40 @@ upload/request 本地预检，default_upload_preflight_checked 才为 true。已
 无效或格式不支持。通过不证明任务成功、真实性、采集完整或推理正确。
 纯对话不要求工具。明确记录的工具失败是有效证据，仅任务加终态则没有实质证据。
 
+### 记录范围与原生消息
+
+正式准入通过不等于已验证对话展示。evidence_scope 区分 native_tool_execution、
+native_messages_and_tools、atif_conversation_and_tools 和 capture_model_tool_boundaries。
+它表示本地检查到的记录字段，不承诺某个网站版本的展示或 Judge 结果。
+
+原生消息只识别 user_message、agent_message、assistant_message、system_message；
+或 event 为 message，role 明确为 user、agent、assistant、system。实际正文应为
+message 或 content 的非空字符串，两字段同时存在必须完全相等。具名消息与显式
+role 也必须相符。不猜其他别名，不把对象、数字或布尔值转换成对话文字。
+
+```python
+native = {"task": "Actual recorded request", "events": [
+    {"event": "user_message", "message": "Actual recorded request"},
+    {"event": "agent_message", "content": "Actual recorded reply"},
+    {"event": "turn_finished", "terminal_state": "COMPLETED"},
+]}
+```
+
+这只是合成对话声明。若实际调用工具，应保留真实输入与回复之间的工具参数、结果及
+相同调用 ID。每个未识别事件都会在数字位置报告 events_uninterpreted，即使同时有
+合法工具记录。通用上传仍可能允许该事件；检测缺口只表示无法验证其内容，不推断
+为何没采到，也不把线上故障归因给用户。保留原文，显式映射真实字段。
+
+角色或正文错误分别报 message_role_invalid、message_content_invalid；缺用户消息
+报 task_missing；COMPLETED 对话在最新用户消息后没有回复时报 reply_missing。
+每个 `turn_finished` 结束一轮。后一轮的回复不能补齐前一轮缺失的回复。
+续接任务可沿用最初的用户输入。末轮缺少终态时，检查器指向该轮首个事件。
+
+只有工具记录的已完成 events/capture 报 reply_unverified，工具结果不能证明最终
+对话回复。纯工具任务保留这个范围限制，不补造文字。失败或中断不要求伪造成功回复。
+缺参数、缺结果、部分或未知结果、缺终态分别报告。空参数对象及实际 false、0 结果
+仍合法；纯对话不强求工具。不由此推断任务正确性或远端可用性。
+
 JSON 包含 schema_version、format、status、exit_code、findings 和 limitations。
 每条 finding 只有固定 code、由标准键和数字组成的 location、静态 fix 建议。
 位置对应实际文件根，最多 100 条。常见机器码有 task_missing、reply_missing、
@@ -104,6 +138,9 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 再重采并复查。保留原失败证据，不改造历史文件让检查通过。
 先读 admission_scope，用对应正式函数修复。缺任务或 requirements 时提供真实上下文，
 不要只为绕过默认上传隐私准入而改用 raw。
+还要读取 evidence_scope，按该格式检查每个未知事件、真实用户输入、最终回复、
+工具参数和结果关联。只用上述显式原生消息或标准 ATIF，不猜别名、不造缺失文字，
+保留失败、中断及纯工具任务的范围限制。
 选择已有 KUMA capture 导出、直接标准 ATIF 多轮日志或适合非对话证据的原生 events。
 列出实际用户输入、Agent 输出、工具参数、真实结果
 和稳定调用 ID 对应的源字段。只做最小映射或必要采集补点，保持业务行为、原值类型、
@@ -115,7 +152,7 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.6`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.7`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished

@@ -73,7 +73,157 @@ def atif():
     }
 
 
+def conversation():
+    """Declare actual synthetic message coordinates around the native tool fixture."""
+    value = events()
+    value["events"].insert(0, {"event": "user_message", "message": value["task"]})
+    value["events"].insert(
+        -1, {"event": "assistant_message", "content": "Recorded reply"}
+    )
+    return value
+
+
 class CheckTraceTests(unittest.TestCase):
+    def test_every_unknown_event_is_reported_without_values(self):
+        value = conversation()
+        sentinel = "synthetic-private-event"
+        value["events"].insert(
+            1, {"event": sentinel, "arbitrary-private-field": sentinel}
+        )
+        value["events"].insert(-1, {"event": "custom", "content": "ordinary"})
+        original = copy.deepcopy(value)
+        report = _analyze(value)
+        self.assertEqual(report["exit_code"], 1)
+        self.assertEqual(report["admission_scope"], "default_native_preparation")
+        positions = {
+            f["location"]
+            for f in report["findings"]
+            if f["code"] == "events_uninterpreted"
+        }
+        self.assertEqual(positions, {"/events/1", "/events/5"})
+        self.assertNotIn(sentinel, json.dumps(report))
+        self.assertEqual(value, original)
+
+    def test_explicit_native_message_contract_and_missing_evidence(self):
+        for agent in ("agent_message", "assistant_message"):
+            value = conversation()
+            value["events"][-2] = {"event": agent, "message": "Actual reply"}
+            self.assertEqual(_analyze(value)["exit_code"], 0)
+        value = conversation()
+        value["events"] = [
+            {"event": "message", "role": "system", "content": "Declared instruction"},
+            {"event": "message", "role": "user", "content": "Actual request"},
+            {
+                "event": "message",
+                "role": "assistant",
+                "message": "Actual reply",
+                "content": "Actual reply",
+            },
+            value["events"][-1],
+        ]
+        self.assertEqual(_analyze(value)["exit_code"], 0)
+        self.assertEqual(_analyze(value)["evidence_scope"], "native_messages_and_tools")
+        for index, expected in ((1, "task_missing"), (2, "reply_missing")):
+            candidate = copy.deepcopy(value)
+            candidate["events"].pop(index)
+            self.assertIn(expected, self.codes(candidate))
+        for body in (None, False, 0, "", " ", {}, []):
+            candidate = conversation()
+            candidate["events"][-2] = {"event": "agent_message", "content": body}
+            self.assertIn("message_content_invalid", self.codes(candidate))
+            self.assertIn("reply_missing", self.codes(candidate))
+        for message in (
+            {"event": "message", "message": "Actual reply"},
+            {"event": "message", "role": "future", "content": "Actual reply"},
+            {"event": "user_message", "role": "assistant", "content": "Conflict"},
+        ):
+            candidate = conversation()
+            candidate["events"][-2] = message
+            self.assertIn("message_role_invalid", self.codes(candidate))
+        candidate = conversation()
+        candidate["events"][-2] = {
+            "event": "agent_message",
+            "message": "One",
+            "content": "Two",
+        }
+        self.assertIn("message_content_invalid", self.codes(candidate))
+        candidate["events"][-2] = {"event": "agent_message"}
+        self.assertIn("message_content_invalid", self.codes(candidate))
+
+    def test_native_turns_close_independently_and_keep_user_context(self):
+        user, call, result, reply, done = conversation()["events"]
+        failed = dict(done, terminal_state="FAILED")
+        for records, code, index in (
+            ([user, done, user, reply, done], "reply_missing", 1),
+            ([user, reply, done, user, reply], "terminal_missing", 3),
+            ([user, failed, user], "terminal_missing", 2),
+            ([user, reply, done, call, result, done], "reply_missing", 5),
+        ):
+            with self.subTest(code=code, index=index):
+                report = _analyze({"task": "Synthetic", "events": records})
+                self.assertEqual(report["exit_code"], 1)
+                self.assertEqual(
+                    [(f["code"], f["location"]) for f in report["findings"]],
+                    [(code, f"/events/{index}")],
+                )
+        for records in (
+            [user, reply, done, call, result, reply, done],
+            [user, failed, user, reply, done],
+            [user, reply, done, user, failed],
+        ):
+            report = _analyze({"task": "Synthetic", "events": records})
+            self.assertEqual(report["exit_code"], 0)
+
+    def test_native_failed_interrupted_and_tool_only_scope(self):
+        value = events()
+        report = _analyze(value)
+        self.assertEqual({f["code"] for f in report["findings"]}, {"reply_unverified"})
+        self.assertEqual(report["evidence_scope"], "native_tool_execution")
+        value["events"][-1]["terminal_state"] = "FAILED"
+        self.assertEqual(_analyze(value)["exit_code"], 0)
+        value = conversation()
+        value["events"].pop(-2)
+        value["events"][-1]["terminal_state"] = "FAILED"
+        self.assertNotIn("reply_missing", self.codes(value))
+        value["events"].pop()
+        self.assertIn("terminal_missing", self.codes(value))
+        self.assertNotIn("reply_missing", self.codes(value))
+        value = conversation()
+        value["events"].insert(
+            -1, {"event": "user_message", "message": "Actual follow-up"}
+        )
+        self.assertIn("reply_missing", self.codes(value))
+
+    def test_system_messages_and_serialized_reply_are_not_invented_context(self):
+        value = conversation()
+        value["events"].insert(
+            0, {"event": "system_message", "content": "Recorded instruction"}
+        )
+        self.assertEqual(_analyze(value)["exit_code"], 0)
+        value["events"][-2] = {
+            "event": "message",
+            "role": "agent",
+            "content": "Recorded reply",
+        }
+        self.assertEqual(_analyze(value)["exit_code"], 0)
+        value["events"][-2]["content"] = json.dumps(
+            [
+                {
+                    "role": "assistant",
+                    "parts": [{"type": "text", "content": "Observed text"}],
+                }
+            ]
+        )
+        self.assertIn("reply_serialized_container", self.codes(value))
+        value = {
+            "task": "Actual task",
+            "events": [
+                {"event": "system_message", "message": "Recorded instruction"},
+                {"event": "turn_finished", "terminal_state": "COMPLETED"},
+            ],
+        }
+        self.assertTrue({"task_missing", "reply_missing"} <= self.codes(value))
+
     def test_formal_upload_and_checker_agree_without_transport(self):
         from kuma.errors import ValidationError
         from kuma.trajectory_client import TrajectoryClient
@@ -265,7 +415,7 @@ class CheckTraceTests(unittest.TestCase):
         for result in (False, 0, "", [], {}):
             value = events()
             value["events"][1]["result"] = result
-            self.assertEqual(_analyze(value)["exit_code"], 0)
+            self.assertEqual(self.codes(value), {"reply_unverified"})
         value = events()
         value["events"][1] = {
             "event": "tool_result",
@@ -313,8 +463,8 @@ class CheckTraceTests(unittest.TestCase):
         self.assertIn("task_missing", self.codes(events()["events"]))
 
     def test_envelopes_and_unknown(self):
-        self.assertEqual(_analyze(submission())["exit_code"], 0)
-        self.assertEqual(_analyze(submission()["bundle"])["exit_code"], 0)
+        self.assertEqual(self.codes(submission()), {"reply_unverified"})
+        self.assertEqual(self.codes(submission()["bundle"]), {"reply_unverified"})
         self.assertEqual(
             _analyze(
                 {"schema_version": "kuma.trajectory_submission.v1", "bundle": events()}
@@ -444,7 +594,7 @@ class CheckTraceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "trace.json"
             for value, expected in (
-                (events(), 0),
+                (conversation(), 0),
                 ({"task": "x", "events": [{"event": "custom"}]}, 1),
                 ({"future": 1}, 2),
             ):
@@ -492,7 +642,11 @@ class CheckTraceTests(unittest.TestCase):
             path = Path(storage).resolve() / "trace.json"
             path.write_text(json.dumps(recording.export()), encoding="utf-8")
             code, output = self.invoke(path)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
+            self.assertEqual(
+                {f["code"] for f in json.loads(output)["findings"]},
+                {"reply_unverified"},
+            )
             self.assertNotIn("synthetic-private-error", output)
 
     def test_unsafe_and_oversized_file(self):

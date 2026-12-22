@@ -6,6 +6,22 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.7 release notes
+
+- The offline integration checker reports every unrecognized native event at
+  its actual location, even alongside valid tools. Generic upload admission is
+  unchanged. No Agent-specific aliases or content are guessed.
+- Explicit native user/agent/assistant/system message records and message/role
+  records support nonblank string text in message or content. Conflicts remain
+  gaps. Missing input and completed-conversation reply checks use those records.
+- Reports include `evidence_scope` separately from formal admission scope.
+  Completed tool-only evidence cannot certify a final conversational reply.
+  Failed/interrupted work does not require an invented successful reply. Real
+  false/zero results, empty parameters and partial/unknown data stay distinct.
+- The bilingual mapping guide and offline recapture example show the boundary.
+  No website availability, remote permissions or Judge correctness is inferred.
+  Optional patch update with unchanged provider, upload, privacy and fee rules.
+
 ## 0.11.6 release notes
 
 - `check-trace` now uses the same formal local validators as preparation,
