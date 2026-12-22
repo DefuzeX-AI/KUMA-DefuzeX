@@ -56,11 +56,62 @@ Run [the offline success/failure self-check](../examples/custom_agent_atif.py):
 prove tool execution or validate every semantic association. The example separately
 asserts call/result IDs and includes a mismatched-ID negative control.
 
+## Check recorded integration
+
+Run `kuma check-trace trace.json --json` locally. FILE is an existing regular
+UTF-8 JSON file of at most 8 MiB. `--json` selects stable `kuma.trace_check.v1`
+output. Without it, output is safe text. Neither mode prints source bodies, IDs,
+filenames or exception text. The file is never changed. No key, client, update
+check, upload or Judge is involved. This command does not redact the input or
+certify that it is safe to share.
+
+Supported inputs are saved `kuma.capture.v1`, standard ATIF-v1.0 through v1.8,
+native `{task, events}` or `kuma.trajectory_review_bundle.v1`, native
+`kuma.trajectory_submission.v1`, and bare native event arrays. Bare arrays have
+no task declaration and report that gap. NDJSON, archives, URLs, arbitrary vendor
+objects and standalone observation exports require explicit mapping first.
+Prepared `atif.step` event wrappers require the original ATIF JSON. Do not add
+invented terminal events to make a conversation look like native tool evidence.
+
+Exit codes are 0 for no supported gaps detected, 1 for integration evidence gaps,
+and 2 for unreadable/invalid/unsupported input. Pass does not prove task success,
+authenticity, complete collection or correct model reasoning. Pure conversations
+need no tools. A recorded tool failure is valid evidence. Native task plus terminal
+state alone contains no material evidence and cannot pass.
+
+JSON contains `schema_version`, closed `format` and `status`, `exit_code`,
+`findings` and `limitations`. Each finding has a fixed `code`, schema/numeric
+`location` and static `fix`. Locations follow the actual input root. At most 100
+findings are returned. Codes include `task_missing`, `reply_missing`,
+`reply_structured`, `reply_serialized_container`, `model_input_missing`,
+`tool_arguments_missing`, `tool_result_missing`, `tool_result_null`,
+`tool_result_partial`, `tool_id_missing`, `tool_id_duplicate`, `tool_result_orphan`,
+`tool_call_unresolved`, `tool_identity_mismatch`, `tool_status_unknown`,
+`terminal_missing`, `capture_gap`, `events_uninterpreted`,
+`atif_events_require_source`, `format_unsupported`, `input_invalid`,
+`input_unavailable`, `input_limit` and `findings_limit`.
+
+False, zero and empty argument objects are real observations. Missing, null and
+partial results differ. For ATIF, record actual tool outcomes in `result.extra.ok`
+as a strict boolean, or preserve existing `extra.abb.tool_execution.ok` or KUMA
+source-span status. Conflicting or absent declarations stay unknown. No outcome
+is guessed from prose. Legacy GenAI-shaped message strings receive advice to
+inspect and re-export original capture data, without changing their text.
+
+Run [the offline recapture example](../examples/check_trace.py) with
+`python examples/check_trace.py`. It detects a missing result, fixes the recording
+code, executes new synthetic local arithmetic, and checks a new recording. It
+also checks an explicit synthetic failure. User files and historical evidence
+are not rewritten. Fix collection and recapture before rerunning the command.
+
 ### Copy this task to Codex
 
 ```text
-Read this guide and inspect my real repository before changing anything. Choose
-existing KUMA capture export, direct standard ATIF for recorded multi-turn logs,
+Read this guide and inspect my real repository before changing anything.
+Run `kuma check-trace FILE --json` on the original local artifact first. Use its
+fixed codes, locations and repair advice to improve collection, then recapture
+and rerun. Preserve the original failure. Do not patch history to make a check pass.
+Choose existing KUMA capture export, direct standard ATIF for recorded multi-turn logs,
 or native events for non-conversational evidence. Show the exact source fields
 for user input, Agent output, tool arguments, actual results and stable call IDs.
 Implement the smallest mapping or missing observation points. Preserve business
@@ -75,7 +126,8 @@ is absent, explain what must be recorded next time instead of fabricating it.
 
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.4`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.5`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished

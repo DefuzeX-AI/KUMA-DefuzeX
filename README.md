@@ -51,6 +51,10 @@ Minor upgrade reminders never install automatically; existing APIs and keys rema
 compatible. See [Releases](docs/releases.md) for 0.11.2 (tool inputs, async outcomes and parent links), 0.11.1 (`@kuma.tool` and optional
 `tool_result` arguments) and earlier notes.
 
+0.11.5 adds `kuma check-trace FILE --json` for local integration diagnostics.
+It reads only and needs no key, network, upload or Judge. See the
+[offline check and Codex workflow](docs/custom-agent.md#check-recorded-integration).
+
 0.11.4 improves capture-to-ATIF Chat text and task provenance. Custom Agents can
 follow the [standard mapping and copy-to-Codex task](docs/custom-agent.md#map-your-agent-without-a-custom-adapter).
 

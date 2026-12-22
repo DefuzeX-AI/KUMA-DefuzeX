@@ -1220,5 +1220,14 @@ class ObservationBudgetTests(unittest.TestCase):
         self.assertEqual(models[0]["model_content"]["input"]["status"], "present")
 
 
+_trace_spec = importlib.util.spec_from_file_location(
+    "check_trace_conformance", Path(__file__).with_name("verify_check_trace.py")
+)
+_trace_checks = importlib.util.module_from_spec(_trace_spec)
+_trace_spec.loader.exec_module(_trace_checks)
+CheckTraceTests = _trace_checks.CheckTraceTests
+LocalReadTests = _trace_checks.LocalReadTests
+
+
 if __name__ == "__main__":
     unittest.main()

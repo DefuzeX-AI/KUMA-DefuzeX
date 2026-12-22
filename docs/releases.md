@@ -6,6 +6,17 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.5 release notes
+
+- `kuma check-trace FILE [--json]` inspects local capture, ATIF and native event
+  evidence without credentials, client construction, network, upload or Judge.
+- Fixed machine codes, numeric/schema locations and repair advice distinguish
+  missing evidence from actual false/zero, partial results and explicit failures.
+- Exit 0 means no supported integration gaps were detected. It does not certify
+  task success or authenticity. Exit 1 reports gaps and exit 2 invalid input.
+- Offline recapture examples and bilingual Codex instructions are included.
+  Optional patch update. Existing validators, provider requests and fees are unchanged.
+
 ## 0.11.4 release notes
 
 - New capture-to-ATIF exports include one user task step from the finalized

@@ -46,11 +46,46 @@ print(attrs["gen_ai.tool.call.result"])
 `prepare_atif` 检查格式、大小和隐私准入，不证明工具执行或所有语义关联。
 示例另外断言输入、回复及工具 ID，并验证错误 ID 的负例。
 
+## 检查已记录的接入质量
+
+本地运行 `kuma check-trace trace.json --json`。FILE 是最多 8 MiB 的已有本地普通
+UTF-8 JSON 文件，`--json` 输出稳定的 `kuma.trace_check.v1` 报告，不加则输出安全文本。
+两种模式都不输出原文、ID、文件名或异常正文。命令不修改输入，不读密钥、不联网、
+不检查更新、不上传、不调用 Judge，也不替输入脱敏或证明可以安全分享。
+
+支持 SDK saved capture、标准 ATIF-v1.0 至 v1.8、原生 `{task, events}`、原生
+review bundle/submission，以及裸 events 数组。裸数组没有任务声明，会报告缺口。
+NDJSON、压缩包、URL、任意厂商对象和单独 observe 导出需先明确映射。
+prepare_atif 生成的 atif.step 封装请改用原始 ATIF，不要补造 terminal 冒充工具轨迹。
+
+退出码 0 表示在支持范围内没有发现接入缺口，1 表示证据缺口，2 表示文件不可读、
+无效或格式不支持。通过不证明任务成功、真实性、采集完整或推理正确。
+纯对话不要求工具。明确记录的工具失败是有效证据，仅任务加终态则没有实质证据。
+
+JSON 包含 schema_version、format、status、exit_code、findings 和 limitations。
+每条 finding 只有固定 code、由标准键和数字组成的 location、静态 fix 建议。
+位置对应实际文件根，最多 100 条。常见机器码有 task_missing、reply_missing、
+tool_arguments_missing、tool_result_missing、tool_result_null、tool_result_partial、
+tool_id_duplicate、tool_result_orphan、tool_status_unknown、capture_gap。
+完整稳定代码表见英文同节，代码含义不因语言改变。
+
+false、0 和空参数对象不是缺失。null、未记录和部分结果分开报告。
+ATIF 工具结果可在 result.extra.ok 明确记录实际严格布尔结果，也兼容原有
+extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持未知，
+不从文字猜结果。旧 GenAI 容器字符串只提示检查原 capture 后重导出，不改原文。
+
+运行[离线修采集再重采示例](../examples/check_trace.py)：`python examples/check_trace.py`。
+示例发现缺结果，修正记录代码后重新执行合成本地算术并检查新记录，还验证明确失败。
+不要改造用户文件或补写历史证据，修采集后再重采、复查。
+
 ### 复制给 Codex 的任务
 
 ```text
-先读本文并检查我的真实仓库。选择已有 KUMA capture 导出、直接标准 ATIF 多轮日志，
-或适合非对话证据的原生 events。列出实际用户输入、Agent 输出、工具参数、真实结果
+先读本文并检查我的真实仓库。
+先对原始本地文件运行 `kuma check-trace FILE --json`，按机器码、位置和建议修采集，
+再重采并复查。保留原失败证据，不改造历史文件让检查通过。
+选择已有 KUMA capture 导出、直接标准 ATIF 多轮日志或适合非对话证据的原生 events。
+列出实际用户输入、Agent 输出、工具参数、真实结果
 和稳定调用 ID 对应的源字段。只做最小映射或必要采集补点，保持业务行为、原值类型、
 错误和隐私选择。不要猜别名、造缺失调用/结果/身份、把历史当新提问、泄密、改供应商
 请求、上传或付费 Judge。用合成数据跑本地成功与失败样例，断言用户/回复文本、顺序、
@@ -60,7 +95,7 @@ print(attrs["gen_ai.tool.call.result"])
 
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.4`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.5`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished
