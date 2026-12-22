@@ -9,13 +9,22 @@ import warnings
 from pathlib import Path
 
 from ._capture_atif_content import render_output
+from ._trace_admission import AdmissionError, admit, partition_source
 from .repository.case_artifact_io import _unique_object
-from .repository.tool_capabilities import _plain_json
 
 MAX_BYTES = 8 * 1024 * 1024
 _MISSING = object()
 FIXES = {
+    "capture_validation_rejected": "Validate the original saved capture with validate_capture. Preserve required metadata and privacy markers.",
+    "prepare_observation_rejected": "Use prepare_observation with the recorded observation and actual requirements. Correct the original collection rather than inventing missing context.",
+    "prepare_review_rejected": "Use prepare_review with the actual task and explicit events. Check its sample, tools and limitations arguments without dropping supplied fields.",
+    "encode_review_rejected": "Use encode_review on the complete original bundle. Correct its required fields, sample and unique tool definitions.",
+    "upload_rejected": "Run upload's local submission preflight. Preserve requirements revision, metadata and hashes; default upload also rejects sensitive content.",
+    "request_rejected": "Check the complete traces.import request data against request's local preflight, including nesting and size. No request was sent.",
+    "atif_events_rejected": "Validate the original ATIF with atif_events. Supply declared agent identity and valid steps; use an explicit local raw mode only when already recorded.",
     "input_invalid": "Use finite UTF-8 JSON with unique keys, depth at most 32 and a supported envelope.",
+    "native_event_fields_invalid": "Use the existing native event constructors for known tool/terminal fields. Preserve unknown facts rather than coercing them.",
+    "context_required": "Supply the actual task with native events, or the original standard ATIF source. Missing preparation context is not inferred.",
     "input_unavailable": "Select an existing regular local file. Do not use links or network paths.",
     "input_limit": "Export a smaller bounded local trace. Keep original data separately.",
     "format_unsupported": "Export a saved KUMA capture, standard ATIF, or task/events bundle. Map fields explicitly.",
@@ -54,6 +63,7 @@ class _Check:
         """Start an empty, unprivileged diagnostic report."""
         self.findings = []
         self.native_prefix = "/events"
+        self.admission_scope = "none"
 
     def add(self, code, location):
         """Record a closed code and a schema-owned location, never source values."""
@@ -76,9 +86,12 @@ class _Check:
             "format": kind,
             "status": "invalid" if invalid else "gaps" if exit_code else "pass",
             "exit_code": exit_code,
+            "admission_scope": self.admission_scope,
+            "default_upload_preflight_checked": self.admission_scope
+            in {"capture_default_preflight", "default_submission_preflight"},
             "findings": self.findings,
             "limitations": [
-                "Checks recorded integration evidence only. Does not prove task success, authenticity or unseen activity."
+                "Checks only the named canonical local scope and recorded evidence. Does not prove task success, authenticity, unseen activity, upload privacy selection, remote permissions or quota."
             ],
         }
 
@@ -322,44 +335,25 @@ def _native_tool(check, event, loc, calls, results):
         calls[identity] = (loc, event)
 
 
-def _event_sequence(check, value):
-    """Validate the native container's existing task, event-count and byte bounds."""
-    from ._json_values import canonical_text
-
-    if len(canonical_text(value, ascii=False).encode()) > 4 * 1024 * 1024:
-        raise ValueError
-    if not _text(value.get("task")):
-        check.add(
-            "task_missing",
-            check.native_prefix.removesuffix("/events") + "/task"
-            if check.native_prefix
-            else "/",
-        )
-    elif len(value["task"]) > 12000:
-        raise ValueError
-    events = value["events"]
-    if not isinstance(events, list) or not 1 <= len(events) <= 10000:
-        raise ValueError
-    return events
-
-
 def _events(check, value):
     """Inspect bounded explicit native events without guessing application field aliases."""
-    events = _event_sequence(check, value)
+    events = value["events"]
     calls, results = {}, set()
     known, terminal = False, False
     for index, event in enumerate(events):
-        if not isinstance(event, dict) or not _text(event.get("event")):
-            raise ValueError
         loc = check.native_prefix + f"/{index}"
         kind = event["event"]
         if kind == "turn_finished":
             if event.get("terminal_state") not in ("COMPLETED", "FAILED"):
-                raise ValueError
-            terminal = True
+                check.add("native_event_fields_invalid", loc)
+            else:
+                terminal = True
         if kind in ("tool_call", "tool_result"):
             known = True
-            _native_tool(check, event, loc, calls, results)
+            try:
+                _native_tool(check, event, loc, calls, results)
+            except ValueError:
+                check.add("native_event_fields_invalid", loc)
     for identity in (key for key in calls if key not in results):
         check.add("tool_call_unresolved", calls[identity][0])
     if not known:
@@ -368,51 +362,89 @@ def _events(check, value):
         check.add("terminal_missing", check.native_prefix or "/")
 
 
+def _event_quality(check, events, prefix):
+    """Inspect admitted events or exact recoverable ATIF source with true file locations."""
+    if any(event["event"].startswith("atif.") for event in events):
+        try:
+            source = partition_source(events)
+        except Exception:
+            check.add("atif_events_require_source", prefix or "/")
+            return True
+        _atif(check, source)
+        # Findings refer to recorded partition fields, not an invented
+        # top-level ATIF source in this bundle/submission.
+        for finding in check.findings:
+            if finding["location"].endswith("/steps"):
+                finding["location"] = prefix
+                continue
+            matches = [
+                (
+                    len(event["source_pointer"]),
+                    index,
+                    event["source_pointer"],
+                )
+                for index, event in enumerate(events)
+                if finding["location"] == event["source_pointer"]
+                or finding["location"].startswith(event["source_pointer"] + "/")
+            ]
+            _, index, pointer = max(matches)
+            finding["location"] = (
+                prefix + f"/{index}/record" + finding["location"][len(pointer) :]
+            )
+    else:
+        _events(check, {"events": events})
+
+
 def _analyze(value):
-    """Dispatch only explicit local schemas and return fixed invalid-input diagnostics."""
+    """Admit with actual SDK functions before extra quality checks; never repair input."""
     check, kind = _Check(), "unknown"
     try:
-        value = _plain_json(value)
-        if isinstance(value, list):
-            check.native_prefix = ""
-            value = {"events": value}
-        if not isinstance(value, dict):
-            raise ValueError
-        schema = value.get("schema_version")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            if schema == "kuma.capture.v1":
-                kind = "capture"
-                _capture(check, value)
-            elif isinstance(schema, str) and schema.startswith("ATIF-v"):
-                from .trajectory_atif import atif_events
-
-                kind = "atif"
-                atif_events(value, redact_sensitive=False)
-                _atif(check, value)
+            if isinstance(value, list) or (
+                isinstance(value, dict)
+                and value.get("schema_version") is None
+                and "events" in value
+                and "task" not in value
+            ):
+                check.native_prefix = "" if isinstance(value, list) else "/events"
+                check.add("task_missing", "/")
+                check.add("context_required", "/")
+                return check.report("events", True)
+            if not isinstance(value, dict):
+                raise ValueError
+            if (
+                value.get("schema_version")
+                not in {
+                    "kuma.capture.v1",
+                    "kuma.trajectory_submission.v1",
+                    "kuma.trajectory_review_bundle.v1",
+                }
+                and not (
+                    isinstance(value.get("schema_version"), str)
+                    and value["schema_version"].startswith("ATIF-v")
+                )
+                and "events" not in value
+            ):
+                check.add("format_unsupported", "/")
+                return check.report(kind, True)
+            kind, quality, prefix, check.admission_scope = admit(value)
+            check.native_prefix = prefix
+            if kind == "capture":
+                _capture(check, quality)
+            elif kind == "atif":
+                _atif(check, quality)
             else:
-                if schema == "kuma.trajectory_submission.v1":
-                    value = value["bundle"]
-                    check.native_prefix = "/bundle/events"
-                    schema = value.get("schema_version")
-                if (
-                    schema not in (None, "kuma.trajectory_review_bundle.v1")
-                    or "events" not in value
-                ):
-                    check.add("format_unsupported", "/")
+                if _event_quality(check, quality["events"], prefix):
                     return check.report(kind, True)
-                kind = "events"
-                if isinstance(value["events"], list) and any(
-                    isinstance(e, dict)
-                    and isinstance(e.get("event"), str)
-                    and e["event"].startswith("atif.")
-                    for e in value["events"]
-                ):
-                    check.add("atif_events_require_source", check.native_prefix or "/")
-                    return check.report(kind, True)
-                _events(check, value)
-    except Exception:
+    except AdmissionError as error:
         check = _Check()
+        check.add(error.stage + "_rejected", "/")
+        return check.report(kind, True)
+    except Exception:
+        scope = check.admission_scope
+        check = _Check()
+        check.admission_scope = scope
         check.add("input_invalid", "/")
         return check.report(kind, True)
     return check.report(kind)
@@ -512,6 +544,7 @@ def _run(args):
         print(json.dumps(report, ensure_ascii=True))
     else:
         print("Trace check: " + report["status"])
+        print("Canonical local scope: " + report["admission_scope"])
         print("Task success and authenticity are not evaluated.")
         for finding in report["findings"]:
             print(finding["code"] + " " + finding["location"] + " - " + finding["fix"])

@@ -12,6 +12,28 @@ from unittest.mock import patch
 
 from kuma._trace_check import FIXES, MAX_BYTES, _analyze, _Check, _read_file
 from kuma.cli import main
+from kuma.trajectory import prepare_review
+from kuma.trajectory_capture import prepare_submission
+from kuma.trajectory_requirements import requirements_template
+
+
+def submission():
+    """Use actual SDK preparation rather than a hand-built partial envelope."""
+    profile = requirements_template()
+    profile.update(
+        name="Declared",
+        version="1",
+        objective=events()["task"],
+        success_criteria=[
+            {
+                "id": "record",
+                "description": "Record the result",
+                "priority": "required",
+                "evidence_expected": [],
+            }
+        ],
+    )
+    return prepare_submission(prepare_review(**events()), profile)
 
 
 def events():
@@ -52,6 +74,190 @@ def atif():
 
 
 class CheckTraceTests(unittest.TestCase):
+    def test_formal_upload_and_checker_agree_without_transport(self):
+        from kuma.errors import ValidationError
+        from kuma.trajectory_client import TrajectoryClient
+
+        class ReachedTransport(Exception):
+            pass
+
+        class Transport:
+            def json(self, *args, **kwargs):
+                raise ReachedTransport
+
+        client = TrajectoryClient.__new__(TrajectoryClient)
+        client._backend = Transport()
+        for run_name in ("", "x" * 201, 42):
+            with self.assertRaises(ValidationError):
+                client.upload(submission(), run_name=run_name)
+        with self.assertRaises(ValidationError):
+            client.request(
+                "traces.import", {"submission": submission()}, accept_media_omission=1
+            )
+        values = [submission()]
+        for field, replacement in (
+            ("sample", ""),
+            ("tools", [{"name": "a"}, {"name": "a"}]),
+        ):
+            value = submission()
+            value["bundle"][field] = replacement
+            values.append(value)
+        for key in ("password", "api_key", "passphrase"):
+            value = submission()
+            value["bundle"]["events"][0]["arguments"] = {key: "synthetic-private-value"}
+            values.append(value)
+        for depth in range(23, 34):
+            value = submission()
+            nested = "ordinary"
+            for _ in range(depth):
+                nested = [nested]
+            value["bundle"]["events"][0]["arguments"] = {"deep": nested}
+            values.append(value)
+        request_rejections = 0
+        for value in values:
+            original = copy.deepcopy(value)
+            try:
+                client.upload(value)
+            except ReachedTransport:
+                accepted = True
+            except ValidationError:
+                accepted = False
+            report = _analyze(value)
+            self.assertEqual(report["exit_code"] != 2, accepted)
+            request_rejections += any(
+                f["code"] == "request_rejected" for f in report["findings"]
+            )
+            self.assertEqual(value, original)
+            self.assertNotIn("synthetic-private-value", json.dumps(report))
+        self.assertGreater(request_rejections, 0)
+
+    def test_closed_stage_diagnostics_and_preservation(self):
+        from kuma._trace_admission import AdmissionError
+
+        for stage in (
+            "capture_validation",
+            "prepare_observation",
+            "prepare_review",
+            "encode_review",
+            "upload",
+            "request",
+            "atif_events",
+        ):
+            with patch("kuma._trace_check.admit", side_effect=AdmissionError(stage)):
+                report = _analyze(events())
+            self.assertEqual(report["findings"][0]["code"], stage + "_rejected")
+            self.assertEqual(report["exit_code"], 2)
+        value = submission()["bundle"]
+        value["sample"] = ""
+        self.assertIn("encode_review_rejected", self.codes(value))
+        value = events()
+        value["sample"] = ""
+        self.assertIn("prepare_review_rejected", self.codes(value))
+
+    def test_complete_prepared_atif_round_trip(self):
+        from kuma.trajectory_atif import prepare_atif
+
+        source = atif()
+        source["subagent_trajectories"] = [atif()]
+        source["subagent_trajectories"][0]["trajectory_id"] = "child"
+        for children in (None, []):
+            source["subagent_trajectories"][0]["subagent_trajectories"] = children
+            bundle = prepare_atif("Actual review task", source)
+            original = copy.deepcopy(bundle)
+            self.assertEqual(_analyze(bundle)["exit_code"], 0)
+            self.assertEqual(bundle, original)
+            bundle["events"][1]["record"]["message"] = ""
+            self.assertIn("atif_events_require_source", self.codes(bundle))
+
+    def test_partition_failures_and_real_quality_locations(self):
+        from kuma._trace_admission import admit, partition_source
+        from kuma.errors import ValidationError
+        from kuma.trajectory_atif import atif_events, prepare_atif
+
+        records = atif_events(atif())
+        changes = [
+            [records[0], records[0]],
+            [{**records[0], "children_state": "unknown"}],
+            [records[0], {**records[1], "source_pointer": "wrong"}],
+            [records[0], {**records[1], "source_pointer": "/steps/2"}],
+            [{"event": "custom"}],
+            [records[0], {**records[0], "source_pointer": "bad"}],
+            [records[0], {**records[0], "source_pointer": "/subagent_trajectories/1"}],
+            [
+                {**records[0], "children_state": "null"},
+                {**records[0], "source_pointer": "/subagent_trajectories/0"},
+            ],
+        ]
+        for changed in changes:
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                partition_source(changed)
+        source = atif()
+        source["steps"][-1]["message"] = ""
+        report = _analyze(prepare_atif("Actual task", source))
+        self.assertEqual(report["exit_code"], 1)
+        self.assertIn("/events", {f["location"] for f in report["findings"]})
+        with self.assertRaises(ValidationError):
+            admit({"schema_version": "future"})
+        source = atif()
+        source["steps"][-1]["tool_calls"] = [
+            {"tool_call_id": "c", "function_name": "measure"}
+        ]
+        report = _analyze(prepare_atif("Actual task", source))
+        self.assertIn(
+            "/events/2/record/tool_calls/0/arguments",
+            {f["location"] for f in report["findings"]},
+        )
+        value = events()
+        value["unknown"] = "not ignored"
+        self.assertIn("prepare_review_rejected", self.codes(value))
+        value = events()
+        value["events"][-1]["terminal_state"] = "future"
+        self.assertIn("native_event_fields_invalid", self.codes(value))
+
+    def test_submission_metadata_is_never_discarded(self):
+        base = submission()
+        for key, replacement in (
+            ("requirements_sha256", "0" * 64),
+            ("observation_id", "invalid"),
+            ("inventory", {}),
+            ("requirements", {}),
+            ("unknown", "synthetic-private-value"),
+        ):
+            value = copy.deepcopy(base)
+            value[key] = replacement
+            report = _analyze(value)
+            self.assertEqual(report["exit_code"], 2)
+            self.assertIn("upload_rejected", {f["code"] for f in report["findings"]})
+            self.assertNotIn("synthetic-private-value", json.dumps(report))
+        for key in tuple(base):
+            value = copy.deepcopy(base)
+            del value[key]
+            self.assertEqual(_analyze(value)["exit_code"], 2)
+
+    def test_source_only_and_raw_scopes_do_not_claim_default_upload(self):
+        for raw in (False, True):
+            value = atif()
+            if raw:
+                value["extra"] = {
+                    "kuma_capture": {
+                        "schema_version": "kuma.capture_atif.v1",
+                        "observation_metadata": {"content_privacy": "raw"},
+                    }
+                }
+            original = copy.deepcopy(value)
+            report = _analyze(value)
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(
+                report["admission_scope"],
+                "atif_raw_source_only" if raw else "atif_source_only",
+            )
+            self.assertFalse(report["default_upload_preflight_checked"])
+            self.assertEqual(value, original)
+        self.assertTrue(_analyze(submission())["default_upload_preflight_checked"])
+        self.assertFalse(
+            _analyze(submission()["bundle"])["default_upload_preflight_checked"]
+        )
+
     def codes(self, value):
         return {f["code"] for f in _analyze(value)["findings"]}
 
@@ -88,7 +294,8 @@ class CheckTraceTests(unittest.TestCase):
         value["events"][1].pop("ok")
         self.assertIn("tool_status_unknown", self.codes(value))
         value["events"][1]["ok"] = 1
-        self.assertEqual(_analyze(value)["exit_code"], 2)
+        self.assertEqual(_analyze(value)["exit_code"], 1)
+        self.assertIn("native_event_fields_invalid", self.codes(value))
 
     def test_call_ids_and_terminal(self):
         value = events()
@@ -106,13 +313,13 @@ class CheckTraceTests(unittest.TestCase):
         self.assertIn("task_missing", self.codes(events()["events"]))
 
     def test_envelopes_and_unknown(self):
-        value = events()
-        value["schema_version"] = "kuma.trajectory_review_bundle.v1"
+        self.assertEqual(_analyze(submission())["exit_code"], 0)
+        self.assertEqual(_analyze(submission()["bundle"])["exit_code"], 0)
         self.assertEqual(
             _analyze(
-                {"schema_version": "kuma.trajectory_submission.v1", "bundle": value}
+                {"schema_version": "kuma.trajectory_submission.v1", "bundle": events()}
             )["exit_code"],
-            0,
+            2,
         )
         for invalid in (
             None,
@@ -124,7 +331,8 @@ class CheckTraceTests(unittest.TestCase):
         ):
             self.assertEqual(_analyze(invalid)["exit_code"], 2)
         self.assertIn(
-            "events_uninterpreted", self.codes({"events": [{"event": "custom"}]})
+            "events_uninterpreted",
+            self.codes({"task": "x", "events": [{"event": "custom"}]}),
         )
         self.assertIn(
             "tool_call_unresolved",
@@ -197,7 +405,8 @@ class CheckTraceTests(unittest.TestCase):
 
     def test_native_arrays_and_prepared_atif_are_not_misrepresented(self):
         report = _analyze([{"event": "tool_call", "tool": "measure"}])
-        self.assertTrue(any(f["location"] == "/0" for f in report["findings"]))
+        self.assertEqual(report["exit_code"], 2)
+        self.assertIn("context_required", {f["code"] for f in report["findings"]})
         self.assertFalse(
             any(f["location"].startswith("/events") for f in report["findings"])
         )
@@ -216,7 +425,7 @@ class CheckTraceTests(unittest.TestCase):
             ]
         }
         self.assertEqual(_analyze(wrapper)["exit_code"], 2)
-        self.assertIn("atif_events_require_source", self.codes(wrapper))
+        self.assertIn("context_required", self.codes(wrapper))
 
     def invoke(self, path, json_mode=True):
         stream = io.StringIO()
@@ -236,7 +445,7 @@ class CheckTraceTests(unittest.TestCase):
             path = Path(directory).resolve() / "trace.json"
             for value, expected in (
                 (events(), 0),
-                ({"events": [{"event": "custom"}]}, 1),
+                ({"task": "x", "events": [{"event": "custom"}]}, 1),
                 ({"future": 1}, 2),
             ):
                 data = json.dumps(value).encode()
@@ -377,12 +586,12 @@ class LocalReadTests(unittest.TestCase):
         self.assertEqual(_analyze(value)["exit_code"], 2)
         value = events()
         value["events"][1]["output_excerpt"] = ""
-        self.assertEqual(_analyze(value)["exit_code"], 2)
+        self.assertEqual(_analyze(value)["exit_code"], 1)
         value = events()
         value["events"][1].pop("result")
         self.assertIn("tool_result_missing", CheckTraceTests().codes(value))
         value["events"][0]["tool"] = ""
-        self.assertEqual(_analyze(value)["exit_code"], 2)
+        self.assertEqual(_analyze(value)["exit_code"], 1)
         value = atif()
         value["steps"][-1]["source"] = "user"
         self.assertIn("reply_missing", CheckTraceTests().codes(value))

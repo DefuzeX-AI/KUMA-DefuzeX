@@ -107,6 +107,52 @@ def _safe(
     return result
 
 
+def _validate_submission(
+    submission: Mapping[str, Any], *, redact_sensitive: bool = True
+) -> dict[str, Any]:
+    """Run the shared upload-local preflight without transport or metadata defaults.
+
+    Preserve the existing bounded privacy check, exact envelope keys, canonical
+    preparation and requirements/hash equality. No authentication, I/O or request
+    occurs. The uploader separately validates its explicit transport metadata.
+    """
+    value = _safe(submission, redact_sensitive=redact_sensitive)
+    if (
+        set(value)
+        != {
+            "schema_version",
+            "bundle",
+            "requirements",
+            "requirements_sha256",
+            "observation_id",
+            "inventory",
+        }
+        or value["schema_version"] != "kuma.trajectory_submission.v1"
+    ):
+        raise ValidationError("Invalid trajectory submission")
+    safe = prepare_submission(
+        value["bundle"],
+        value["requirements"],
+        observation_id=value["observation_id"],
+        inventory=value["inventory"],
+        redact_sensitive=redact_sensitive,
+    )
+    if safe != value:
+        raise ValidationError("Trajectory requirements revision does not match content")
+    return safe
+
+
+def _validate_run_name(run_name: str | None) -> None:
+    """Reuse the upload metadata boundary, including its protected privacy check."""
+    if run_name is not None and (
+        not isinstance(run_name, str)
+        or not run_name.strip()
+        or len(run_name) > 200
+        or _safe({"run_name": run_name}) != {"run_name": run_name}
+    ):
+        raise ValidationError("Invalid trajectory run name")
+
+
 def _remote_safe(value: Any, *, redact_sensitive: bool = True) -> dict[str, Any]:
     """Admit an eight-MiB finite response with existing depth/privacy primitives, without rewriting it.
 
@@ -257,6 +303,65 @@ def _workspace_input(action: str, data: dict) -> None:
         operation_id(data["operation_id"])
 
 
+def _upload_data(
+    submission,
+    *,
+    agent_version=None,
+    case_id=None,
+    tags=None,
+    redact_sensitive=True,
+    run_name=None,
+):
+    """Build exactly the upload data after its shared content and metadata preflight."""
+    safe = _validate_submission(submission, redact_sensitive=redact_sensitive)
+    _validate_run_name(run_name)
+    for text, size in ((agent_version, 80), (case_id, 128)):
+        if text is not None and (
+            not isinstance(text, str) or not text.strip() or len(text) > size
+        ):
+            raise ValidationError("Invalid trajectory metadata")
+    labels = [] if tags is None else tags
+    if (
+        not isinstance(labels, list)
+        or len(labels) > 32
+        or any(not isinstance(t, str) or not t.strip() or len(t) > 120 for t in labels)
+    ):
+        raise ValidationError("Invalid trajectory tags")
+    return {
+        "submission": safe,
+        "agent_version": agent_version,
+        "case_id": case_id,
+        "tags": labels,
+        **({"run_name": run_name} if run_name is not None else {}),
+    }
+
+
+def _request_data(
+    action,
+    data,
+    *,
+    redact_sensitive=True,
+    accept_media_omission=False,
+    idempotency_key=None,
+):
+    """Apply the actual request-local gates through the point before authentication."""
+    if not isinstance(action, str) or action not in READ_ACTIONS | WRITE_ACTIONS | {
+        "reviews.run",
+        "reviews.start",
+    }:
+        raise ValidationError("Unsupported trajectory workspace action")
+    if type(accept_media_omission) is not bool:
+        raise ValidationError("accept_media_omission must be a boolean")
+    safe = _safe(data, redact_sensitive=redact_sensitive)
+    _workspace_input(action, safe)
+    if (action in {"reviews.run", "reviews.start"} or idempotency_key is not None) and (
+        not isinstance(idempotency_key, str)
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,199}", idempotency_key) is None
+    ):
+        raise ValidationError("A valid trajectory idempotency key is required")
+    return safe
+
+
 class TrajectoryClient(_AsyncReviews):
     """Manage the complete trajectory workflow using an existing KumaClient credential.
 
@@ -329,23 +434,13 @@ class TrajectoryClient(_AsyncReviews):
             responses and audit/billing copies remain. Usage/preview are not reservations.
             A timeout is an unknown server outcome; retry explicitly with the same key, not a new key.
         """
-        if not isinstance(action, str) or action not in READ_ACTIONS | WRITE_ACTIONS | {
-            "reviews.run",
-            "reviews.start",
-        }:
-            raise ValidationError("Unsupported trajectory workspace action")
-        if type(accept_media_omission) is not bool:
-            raise ValidationError("accept_media_omission must be a boolean")
-        safe = _safe(data, redact_sensitive=redact_sensitive)
-        _workspace_input(action, safe)
-        if (
-            action in {"reviews.run", "reviews.start"} or idempotency_key is not None
-        ) and (
-            not isinstance(idempotency_key, str)
-            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,199}", idempotency_key)
-            is None
-        ):
-            raise ValidationError("A valid trajectory idempotency key is required")
+        safe = _request_data(
+            action,
+            data,
+            redact_sensitive=redact_sensitive,
+            accept_media_omission=accept_media_omission,
+            idempotency_key=idempotency_key,
+        )
         if self._backend is None:
             raise AuthenticationError("Set KUMA_API_KEY or pass api_key to KumaClient.")
         mode = (
@@ -530,61 +625,17 @@ class TrajectoryClient(_AsyncReviews):
         Side Effects:
             One explicit Backend write; no model, credits or file changes.
         """
-        value = _safe(submission, redact_sensitive=redact_sensitive)
-        if (
-            set(value)
-            != {
-                "schema_version",
-                "bundle",
-                "requirements",
-                "requirements_sha256",
-                "observation_id",
-                "inventory",
-            }
-            or value["schema_version"] != "kuma.trajectory_submission.v1"
-        ):
-            raise ValidationError("Invalid trajectory submission")
-        safe = prepare_submission(
-            value["bundle"],
-            value["requirements"],
-            observation_id=value["observation_id"],
-            inventory=value["inventory"],
+        data = _upload_data(
+            submission,
+            agent_version=agent_version,
+            case_id=case_id,
+            tags=tags,
             redact_sensitive=redact_sensitive,
+            run_name=run_name,
         )
-        if safe != value:
-            raise ValidationError(
-                "Trajectory requirements revision does not match content"
-            )
-        if run_name is not None and (
-            not isinstance(run_name, str)
-            or not run_name.strip()
-            or len(run_name) > 200
-            or _safe({"run_name": run_name}) != {"run_name": run_name}
-        ):
-            raise ValidationError("Invalid trajectory run name")
-        for text, size in ((agent_version, 80), (case_id, 128)):
-            if text is not None and (
-                not isinstance(text, str) or not text.strip() or len(text) > size
-            ):
-                raise ValidationError("Invalid trajectory metadata")
-        labels = [] if tags is None else tags
-        if (
-            not isinstance(labels, list)
-            or len(labels) > 32
-            or any(
-                not isinstance(t, str) or not t.strip() or len(t) > 120 for t in labels
-            )
-        ):
-            raise ValidationError("Invalid trajectory tags")
         return self.request(
             "traces.import",
-            {
-                "submission": safe,
-                "agent_version": agent_version,
-                "case_id": case_id,
-                "tags": labels,
-                **({"run_name": run_name} if run_name is not None else {}),
-            },
+            data,
             redact_sensitive=redact_sensitive,
             idempotency_key=idempotency_key,
         )

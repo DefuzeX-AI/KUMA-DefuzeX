@@ -54,9 +54,23 @@ UTF-8 JSON 文件，`--json` 输出稳定的 `kuma.trace_check.v1` 报告，不�
 不检查更新、不上传、不调用 Judge，也不替输入脱敏或证明可以安全分享。
 
 支持 SDK saved capture、标准 ATIF-v1.0 至 v1.8、原生 `{task, events}`、原生
-review bundle/submission，以及裸 events 数组。裸数组没有任务声明，会报告缺口。
+review bundle/submission。裸 events 数组或只有 events、没有真实 task 的对象
+返回退出码 2 和 context_required，不自动补任务。
 NDJSON、压缩包、URL、任意厂商对象和单独 observe 导出需先明确映射。
-prepare_atif 生成的 atif.step 封装请改用原始 ATIF，不要补造 terminal 冒充工具轨迹。
+完整 prepare_atif 分区可在 atif_events 原文精确往返后检查；不完整的 atif.step
+封装请改用原始 ATIF，不要补造 terminal 冒充工具轨迹。
+
+额外质量检查前先复用正式 SDK 函数。task/events 使用 prepare_review，完整 bundle
+使用 encode_review；saved capture 使用 validate_capture、prepare_observation，
+再走与 upload 相同的数据构造和 request 本地预检。完整 submission 同样检查
+元数据、requirements 哈希、隐私、完整请求封装的深度和大小。不得丢字段、修补或
+偷偷脱敏后判通过。单独 ATIF 只检查 atif_events 源格式，缺少真实评审任务和
+requirements 时，不承诺完整准备或上传通过。
+
+admission_scope 表示已检查范围。只有完整的受保护 capture/submission 通过默认
+upload/request 本地预检，default_upload_preflight_checked 才为 true。已有 raw
+标记的 capture 只标 capture_raw_local_only，raw ATIF 只标 atif_raw_source_only，
+不代表默认受保护上传通过。不检查密钥、远端权限、额度或服务端准入。
 
 退出码 0 表示在支持范围内没有发现接入缺口，1 表示证据缺口，2 表示文件不可读、
 无效或格式不支持。通过不证明任务成功、真实性、采集完整或推理正确。
@@ -68,6 +82,10 @@ JSON 包含 schema_version、format、status、exit_code、findings 和 limitati
 tool_arguments_missing、tool_result_missing、tool_result_null、tool_result_partial、
 tool_id_duplicate、tool_result_orphan、tool_status_unknown、capture_gap。
 完整稳定代码表见英文同节，代码含义不因语言改变。
+正式拒绝码按步骤区分 capture_validation_rejected、prepare_observation_rejected、
+prepare_review_rejected、encode_review_rejected、upload_rejected、request_rejected、
+atif_events_rejected。使用对应正式函数和真实上下文定位修复，不输出动态异常。
+native_event_fields_invalid 是通用事件封装获准后发现的工具或终态字段质量缺口。
 
 false、0 和空参数对象不是缺失。null、未记录和部分结果分开报告。
 ATIF 工具结果可在 result.extra.ok 明确记录实际严格布尔结果，也兼容原有
@@ -84,6 +102,8 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 先读本文并检查我的真实仓库。
 先对原始本地文件运行 `kuma check-trace FILE --json`，按机器码、位置和建议修采集，
 再重采并复查。保留原失败证据，不改造历史文件让检查通过。
+先读 admission_scope，用对应正式函数修复。缺任务或 requirements 时提供真实上下文，
+不要只为绕过默认上传隐私准入而改用 raw。
 选择已有 KUMA capture 导出、直接标准 ATIF 多轮日志或适合非对话证据的原生 events。
 列出实际用户输入、Agent 输出、工具参数、真实结果
 和稳定调用 ID 对应的源字段。只做最小映射或必要采集补点，保持业务行为、原值类型、
@@ -95,7 +115,7 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.5`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.6`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished

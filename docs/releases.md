@@ -6,6 +6,23 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.6 release notes
+
+- `check-trace` now uses the same formal local validators as preparation,
+  bundle encoding and upload, including full metadata, requirements hashes and
+  the complete request-data envelope before authentication. Supplied content is
+  never silently repaired, discarded or redacted to obtain a pass.
+- Fixed diagnostics identify `prepare_review`, `encode_review`,
+  `prepare_observation`, `upload`, `request`, `atif_events` or saved-capture
+  validation failures without printing values or exception messages.
+- JSON reports the checked local admission scope. Standalone ATIF has no review
+  task context; bare events without an actual task cannot pass. Complete prepared
+  ATIF partitions are checked after an exact canonical source round-trip.
+- Default submission preflight retains the existing protected upload policy.
+  Stored raw captures use explicitly labeled local-only preflight. No credentials,
+  network, permissions, quotas or remote admission are checked. Optional patch
+  update. Existing submission, privacy, provider and charging rules are unchanged.
+
 ## 0.11.5 release notes
 
 - `kuma check-trace FILE [--json]` inspects local capture, ATIF and native event
