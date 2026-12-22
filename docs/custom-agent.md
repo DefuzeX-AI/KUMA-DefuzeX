@@ -67,10 +67,11 @@ certify that it is safe to share.
 
 Supported inputs are saved `kuma.capture.v1`, standard ATIF-v1.0 through v1.8,
 native `{task, events}` or `kuma.trajectory_review_bundle.v1`, native
-`kuma.trajectory_submission.v1`, and bare native event arrays. Bare arrays have
-no task declaration and report that gap. NDJSON, archives, URLs, arbitrary vendor
+`kuma.trajectory_submission.v1`. Bare arrays and objects with events but no actual
+task exit 2 with `context_required`; no task is invented. NDJSON, archives, URLs, arbitrary vendor
 objects and standalone observation exports require explicit mapping first.
-Prepared `atif.step` event wrappers require the original ATIF JSON. Do not add
+Complete prepared ATIF partitions can be checked after an exact `atif_events`
+source round-trip. Incomplete `atif.step` wrappers require the original ATIF JSON. Do not add
 invented terminal events to make a conversation look like native tool evidence.
 
 Exit codes are 0 for no supported gaps detected, 1 for integration evidence gaps,
@@ -78,6 +79,22 @@ and 2 for unreadable/invalid/unsupported input. Pass does not prove task success
 authenticity, complete collection or correct model reasoning. Pure conversations
 need no tools. A recorded tool failure is valid evidence. Native task plus terminal
 state alone contains no material evidence and cannot pass.
+
+Formal SDK admission runs before extra quality checks. Task/events use
+`prepare_review`; full bundles use `encode_review`. Saved captures use
+`validate_capture`, `prepare_observation`, upload data construction and request
+preflight. Full submissions use the same upload data and request preflight,
+including metadata, requirements hashes, privacy, nesting and size. The original
+graph must survive unchanged; fields are not discarded or silently redacted.
+
+Standalone ATIF uses `atif_events` source validation only. It has no supplied review
+task or requirements and does not prove full preparation/upload readiness.
+`admission_scope` names the checked boundary. `default_upload_preflight_checked`
+is true only for a complete protected capture/submission that passed the default
+upload/request-local gates. An existing raw capture marker instead selects
+`capture_raw_local_only`; raw ATIF is `atif_raw_source_only`. Neither certifies
+default protected upload. There is no authentication, remote permissions/quota
+check or server contact. A valid local artifact may still be rejected remotely.
 
 JSON contains `schema_version`, closed `format` and `status`, `exit_code`,
 `findings` and `limitations`. Each finding has a fixed `code`, schema/numeric
@@ -89,7 +106,13 @@ findings are returned. Codes include `task_missing`, `reply_missing`,
 `tool_call_unresolved`, `tool_identity_mismatch`, `tool_status_unknown`,
 `terminal_missing`, `capture_gap`, `events_uninterpreted`,
 `atif_events_require_source`, `format_unsupported`, `input_invalid`,
-`input_unavailable`, `input_limit` and `findings_limit`.
+`input_unavailable`, `input_limit` and `findings_limit`. Formal failure codes are
+`capture_validation_rejected`, `prepare_observation_rejected`,
+`prepare_review_rejected`, `encode_review_rejected`, `upload_rejected`,
+`request_rejected` and `atif_events_rejected`. Run the named formal function with
+the actual context and correct the reported class of input. No exception text is
+printed. `native_event_fields_invalid` is an extra quality gap when a generic
+event envelope passes preparation but recorded tool/terminal conventions do not.
 
 False, zero and empty argument objects are real observations. Missing, null and
 partial results differ. For ATIF, record actual tool outcomes in `result.extra.ok`
@@ -111,6 +134,9 @@ Read this guide and inspect my real repository before changing anything.
 Run `kuma check-trace FILE --json` on the original local artifact first. Use its
 fixed codes, locations and repair advice to improve collection, then recapture
 and rerun. Preserve the original failure. Do not patch history to make a check pass.
+Read admission_scope before claiming readiness. Correct failures with the named
+formal SDK function. Supply actual task/requirements when context is missing.
+Never switch to raw mode merely to bypass default upload privacy admission.
 Choose existing KUMA capture export, direct standard ATIF for recorded multi-turn logs,
 or native events for non-conversational evidence. Show the exact source fields
 for user input, Agent output, tool arguments, actual results and stable call IDs.
@@ -126,7 +152,7 @@ is absent, explain what must be recorded next time instead of fabricating it.
 
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.5`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.6`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
 
 
 ```python
