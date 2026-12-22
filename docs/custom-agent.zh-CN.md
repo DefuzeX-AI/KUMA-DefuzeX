@@ -102,6 +102,9 @@ native = {"task": "Actual recorded request", "events": [
 
 角色或正文错误分别报 message_role_invalid、message_content_invalid；缺用户消息
 报 task_missing；COMPLETED 对话在最新用户消息后没有回复时报 reply_missing。
+每个 `turn_finished` 结束一轮。后一轮的回复不能补齐前一轮缺失的回复。
+续接任务可沿用最初的用户输入。末轮缺少终态时，检查器指向该轮首个事件。
+
 只有工具记录的已完成 events/capture 报 reply_unverified，工具结果不能证明最终
 对话回复。纯工具任务保留这个范围限制，不补造文字。失败或中断不要求伪造成功回复。
 缺参数、缺结果、部分或未知结果、缺终态分别报告。空参数对象及实际 false、0 结果

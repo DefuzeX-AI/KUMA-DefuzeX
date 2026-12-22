@@ -150,6 +150,30 @@ class CheckTraceTests(unittest.TestCase):
         candidate["events"][-2] = {"event": "agent_message"}
         self.assertIn("message_content_invalid", self.codes(candidate))
 
+    def test_native_turns_close_independently_and_keep_user_context(self):
+        user, call, result, reply, done = conversation()["events"]
+        failed = dict(done, terminal_state="FAILED")
+        for records, code, index in (
+            ([user, done, user, reply, done], "reply_missing", 1),
+            ([user, reply, done, user, reply], "terminal_missing", 3),
+            ([user, failed, user], "terminal_missing", 2),
+            ([user, reply, done, call, result, done], "reply_missing", 5),
+        ):
+            with self.subTest(code=code, index=index):
+                report = _analyze({"task": "Synthetic", "events": records})
+                self.assertEqual(report["exit_code"], 1)
+                self.assertEqual(
+                    [(f["code"], f["location"]) for f in report["findings"]],
+                    [(code, f"/events/{index}")],
+                )
+        for records in (
+            [user, reply, done, call, result, reply, done],
+            [user, failed, user, reply, done],
+            [user, reply, done, user, failed],
+        ):
+            report = _analyze({"task": "Synthetic", "events": records})
+            self.assertEqual(report["exit_code"], 0)
+
     def test_native_failed_interrupted_and_tool_only_scope(self):
         value = events()
         report = _analyze(value)

@@ -130,6 +130,10 @@ failure without evidence.
 Known message fields with invalid roles or text get `message_role_invalid` or
 `message_content_invalid`. Missing user turns get `task_missing`. A completed
 conversation without a reply after its latest user turn gets `reply_missing`.
+Each `turn_finished` closes one turn. A later reply cannot fill a gap in a
+completed turn. A continuation may reuse the original user context. If the
+last turn is unfinished, the checker points to its first event.
+
 Completed tool-only events and completed tool-only captures get `reply_unverified`.
 Tool results alone cannot prove a final conversational reply. For genuinely
 tool-only work, retain that limitation instead of inventing text. Failed or

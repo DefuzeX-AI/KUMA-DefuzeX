@@ -372,28 +372,32 @@ def _native_message(check, event, loc):
     return role
 
 
-def _native_completion(check, events, terminal):
-    """Check declared messages and terminal completeness without demanding failed output."""
+def _native_completion(check, events):
+    """Keep the original user context but close reply evidence at each turn boundary."""
     conversation, user, reply = False, False, False
+    start = 0
     for index, event in enumerate(events):
-        if event["event"] in _MESSAGE_ROLES or event["event"] == "message":
+        loc = check.native_prefix + f"/{index}"
+        if event["event"] == "turn_finished":
+            state = event.get("terminal_state")
+            if state not in ("COMPLETED", "FAILED"):
+                check.add("native_event_fields_invalid", loc)
+                continue
+            if state == "COMPLETED" and not reply:
+                check.add("reply_missing" if conversation else "reply_unverified", loc)
+            start, reply = index + 1, False
+        elif event["event"] in _MESSAGE_ROLES or event["event"] == "message":
             conversation = True
-            role = _native_message(check, event, check.native_prefix + f"/{index}")
+            check.evidence_scope = "native_messages_and_tools"
+            role = _native_message(check, event, loc)
             if role == "user":
                 user, reply = True, False
             elif role in {"agent", "assistant"}:
                 reply = True
-    if conversation:
-        check.evidence_scope = "native_messages_and_tools"
     if conversation and not user:
         check.add("task_missing", check.native_prefix or "/")
-    if not terminal:
-        check.add("terminal_missing", check.native_prefix or "/")
-    elif terminal == "COMPLETED" and not reply:
-        check.add(
-            "reply_missing" if conversation else "reply_unverified",
-            check.native_prefix or "/",
-        )
+    if start < len(events):
+        check.add("terminal_missing", check.native_prefix + f"/{start}")
 
 
 def _events(check, value):
@@ -407,15 +411,10 @@ def _events(check, value):
     check.evidence_scope = "native_tool_execution"
     events = value["events"]
     calls, results = {}, set()
-    known, terminal = False, None
+    known = False
     for index, event in enumerate(events):
         loc = check.native_prefix + f"/{index}"
         kind = event["event"]
-        if kind == "turn_finished":
-            if event.get("terminal_state") not in ("COMPLETED", "FAILED"):
-                check.add("native_event_fields_invalid", loc)
-            else:
-                terminal = event["terminal_state"]
         if kind in _MESSAGE_ROLES or kind == "message":
             known = True
         elif kind in ("tool_call", "tool_result"):
@@ -430,7 +429,7 @@ def _events(check, value):
         check.add("tool_call_unresolved", calls[identity][0])
     if not known:
         check.add("events_uninterpreted", check.native_prefix or "/")
-    _native_completion(check, events, terminal)
+    _native_completion(check, events)
 
 
 def _event_quality(check, events, prefix):
