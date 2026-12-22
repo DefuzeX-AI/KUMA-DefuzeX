@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ._review_cli import add_review_parser
+from ._trace_check import add_check_trace_parser
 from .capture_cli import add_capture_parser
 from .client import DEFAULT_BASE_URL, KumaClient
 from .config import _validate_strategy_scan
@@ -236,6 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
         add_capture_parser,
         add_login_parser,
         add_review_parser,
+        add_check_trace_parser,
     ):
         register(subparsers)
     whoami = subparsers.add_parser(

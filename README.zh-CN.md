@@ -48,6 +48,10 @@ Minor 升级只提醒、不自动安装；旧 API 与 key 保持兼容。版本�
 [发布说明](docs/releases.md)（0.11.2 修复工具参数、异步结果和追踪关联，0.11.1 增加 `@kuma.tool` 与可选的 `tool_result`
 `arguments`）。
 
+0.11.5 新增 `kuma check-trace FILE --json` 本地接入检查。
+只读，无需密钥、不联网、不上传、不调用 Judge。见
+[离线检查与 Codex 工作流](docs/custom-agent.zh-CN.md#检查已记录的接入质量)。
+
 0.11.4 改进 capture→ATIF 的任务与文本显示。自定义 Agent 请参考
 [标准映射及可复制给 Codex 的任务](docs/custom-agent.zh-CN.md#自定义-agent-的标准映射)。
 
