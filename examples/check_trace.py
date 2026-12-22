@@ -15,7 +15,7 @@ def record(*, include_result, fail=False):
         "arguments": {"number": 0},
         "tool_call_id": "synthetic-1",
     }
-    events = [call]
+    events = [{"event": "user_message", "message": "Double the recorded zero."}, call]
     try:
         if fail:
             raise ValueError("synthetic local failure")
@@ -41,6 +41,9 @@ def record(*, include_result, fail=False):
                     "result": result,
                 }
             )
+        events.append(
+            {"event": "agent_message", "message": f"The recorded double is {result}."}
+        )
     events.append(
         {"event": "turn_finished", "terminal_state": "FAILED" if fail else "COMPLETED"}
     )

@@ -96,6 +96,48 @@ upload/request-local gates. An existing raw capture marker instead selects
 default protected upload. There is no authentication, remote permissions/quota
 check or server contact. A valid local artifact may still be rejected remotely.
 
+### Recorded evidence and native messages
+
+Formal admission does not prove that conversation text or missing evidence can be
+displayed. `evidence_scope` distinguishes `native_tool_execution`,
+`native_messages_and_tools`, `atif_conversation_and_tools` and
+`capture_model_tool_boundaries`. These describe local recorded-field checks, not
+the availability or behavior of a particular website version or Judge.
+
+Native conversation records use exactly `user_message`, `agent_message`,
+`assistant_message` or `system_message`. Alternatively use `event: "message"`
+with an explicit `role` of `user`, `agent`, `assistant` or `system`. Put actual
+nonblank string text in `message` or `content`. If both fields exist they must
+agree exactly. A named message event and any explicit role must agree. No other
+aliases, JSON objects, numbers or booleans are converted to conversational text.
+
+```python
+native = {"task": "Actual recorded request", "events": [
+    {"event": "user_message", "message": "Actual recorded request"},
+    {"event": "agent_message", "content": "Actual recorded reply"},
+    {"event": "turn_finished", "terminal_state": "COMPLETED"},
+]}
+```
+
+The example declares a synthetic conversation only. Keep actual tools between
+its real input and reply when they ran, with arguments and result call IDs.
+Every unrecognized event gets `events_uninterpreted` at its numeric location,
+even alongside valid tools. Generic upload may still accept that event; this
+finding says its content cannot be verified by the checker. Preserve the source
+and map recorded fields explicitly. Do not blame missing collection or a service
+failure without evidence.
+
+Known message fields with invalid roles or text get `message_role_invalid` or
+`message_content_invalid`. Missing user turns get `task_missing`. A completed
+conversation without a reply after its latest user turn gets `reply_missing`.
+Completed tool-only events and completed tool-only captures get `reply_unverified`.
+Tool results alone cannot prove a final conversational reply. For genuinely
+tool-only work, retain that limitation instead of inventing text. Failed or
+interrupted work does not need a fabricated successful reply. Missing arguments,
+results, partial/unknown outcomes and missing terminal state remain separate gaps.
+Empty argument objects and real false/zero results remain valid. Pure conversation
+needs no tools. No missing-data cause, task correctness or remote readiness is inferred.
+
 JSON contains `schema_version`, closed `format` and `status`, `exit_code`,
 `findings` and `limitations`. Each finding has a fixed `code`, schema/numeric
 `location` and static `fix`. Locations follow the actual input root. At most 100
@@ -137,6 +179,10 @@ and rerun. Preserve the original failure. Do not patch history to make a check p
 Read admission_scope before claiming readiness. Correct failures with the named
 formal SDK function. Supply actual task/requirements when context is missing.
 Never switch to raw mode merely to bypass default upload privacy admission.
+Read evidence_scope too. Check every unknown event, real user turn, final reply,
+tool argument and result association within that format. Use only the explicit
+native message contract or standard ATIF; do not guess application aliases or
+invent absent text. Preserve failed/interrupted outcomes and tool-only limitations.
 Choose existing KUMA capture export, direct standard ATIF for recorded multi-turn logs,
 or native events for non-conversational evidence. Show the exact source fields
 for user input, Agent output, tool arguments, actual results and stable call IDs.
@@ -152,7 +198,7 @@ is absent, explain what must be recorded next time instead of fabricating it.
 
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.6`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.7`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
 
 
 ```python

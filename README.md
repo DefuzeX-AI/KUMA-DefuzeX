@@ -51,6 +51,11 @@ Minor upgrade reminders never install automatically; existing APIs and keys rema
 compatible. See [Releases](docs/releases.md) for 0.11.2 (tool inputs, async outcomes and parent links), 0.11.1 (`@kuma.tool` and optional
 `tool_result` arguments) and earlier notes.
 
+0.11.7 checks every native event and reports missing or unverified conversation
+evidence even when tool records are valid. See the
+[explicit native message contract](docs/custom-agent.md#recorded-evidence-and-native-messages).
+Local admission and recorded-evidence scope are separate; no upload rules change.
+
 0.11.6 makes `kuma check-trace FILE --json` reuse the SDK's formal local
 preparation and upload preflight. It preserves supplied metadata and reports
 the checked scope and rejecting step. A local pass is not remote upload approval.
