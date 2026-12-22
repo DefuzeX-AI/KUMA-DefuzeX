@@ -35,9 +35,13 @@ class CaptureAtifConformance(unittest.TestCase):
         result = self.convert()
         self.assertEqual(result, self.convert())
         self.assertEqual(result["schema_version"], "ATIF-v1.8")
-        self.assertEqual(len(result["steps"]), 2)
+        self.assertEqual(len(result["steps"]), 3)
+        self.assertEqual(result["steps"][0]["source"], "user")
         self.assertEqual(
-            result["steps"][0]["tool_calls"][0],
+            result["steps"][0]["message"], self.source["requirements"]["objective"]
+        )
+        self.assertEqual(
+            result["steps"][1]["tool_calls"][0],
             {
                 "tool_call_id": "call-0",
                 "function_name": "calculate",
@@ -45,7 +49,7 @@ class CaptureAtifConformance(unittest.TestCase):
             },
         )
         recovered = []
-        for step in result["steps"]:
+        for step in result["steps"][1:]:
             recovered.append(step["extra"]["kuma"]["source_span"])
             for item in step.get("observation", {}).get("results", []):
                 recovered.append(item["extra"]["kuma"]["source_span"])
@@ -63,6 +67,35 @@ class CaptureAtifConformance(unittest.TestCase):
         self.assertNotIn("session_id", result)
         prepare_atif(self.source["requirements"]["objective"], result)
         self.assertEqual(self.source, original)
+
+    def test_genai_parts_and_task_provenance(self):
+        value = [
+            {
+                "role": "assistant",
+                "name": None,
+                "finish_reason": "stop",
+                "parts": [
+                    {"type": "text", "content": "I added "},
+                    {"type": "text", "content": "numbers. Done."},
+                ],
+            }
+        ]
+        model = next(
+            s for s in self.source["observation"]["spans"] if "model_content" in s
+        )
+        model["model_content"]["output"] = {"status": "present", "value": value}
+        result = self.convert()
+        self.assertEqual(result["steps"][1]["message"], "I added numbers. Done.")
+        self.assertEqual(
+            result["steps"][0]["extra"]["kuma"]["source_sha256"],
+            result["extra"]["kuma_capture"]["source_sha256"],
+        )
+        self.assertEqual(
+            result["steps"][1]["extra"]["kuma"]["source_span"]["model_content"][
+                "output"
+            ]["value"],
+            value,
+        )
 
     def test_missing_tool_id_is_not_guessed(self):
         for span in self.source["observation"]["spans"]:

@@ -153,14 +153,56 @@ def _message_proposals(message: dict) -> Any:
     return candidates
 
 
+def _text(messages: list[dict] | None) -> str | None:
+    """Render only one unambiguous recorded text message without dropping rich parts."""
+    if messages is None or len(messages) != 1:
+        return None
+    message = messages[0]
+    if (
+        message.get("role") in (None, "assistant")
+        and message.get("type") in (None, "ai")
+        and isinstance(message.get("content"), str)
+        and set(message)
+        <= {
+            "role",
+            "name",
+            "id",
+            "type",
+            "finish_reason",
+            "content",
+            "tool_calls",
+        }
+    ):
+        return message["content"]
+    parts = message.get("parts")
+    if (
+        message.get("role") == "assistant"
+        and set(message)
+        <= {"role", "name", "id", "finish_reason", "parts", "tool_calls"}
+        and isinstance(parts, list)
+        and parts
+        and all(
+            isinstance(p, dict)
+            and set(p) == {"type", "content"}
+            and p["type"] == "text"
+            and isinstance(p["content"], str)
+            for p in parts
+        )
+    ):
+        return "".join(p["content"] for p in parts)
+    return None
+
+
 def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
     """Render one recorded inference, retaining unsupported results as canonical JSON.
 
-    Only an explicit string body is presented as text. Structured, null, media,
+    Collection already normalizes supported GenAI message JSON. Arbitrary strings stay text.
+    Structured, null, media,
     multi-choice and other results use a labeled canonical-JSON representation;
     their original typed value stays in the step's source span. Proposals are
     not execution facts. Missing IDs/arguments never acquire synthetic values.
     """
+    original = value
     if isinstance(value, str):
         return value, "text", [], []
     messages = _messages(value)
@@ -182,13 +224,15 @@ def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
     if len(set(ids)) != len(ids):
         proposals = []
         reasons.append("ambiguous_tool_proposal")
-    if (
-        messages is not None
-        and len(messages) == 1
-        and isinstance(messages[0].get("content"), str)
-    ):
-        return messages[0]["content"], "text", proposals, sorted(set(reasons))
-    return canonical(value), "canonical_json", proposals, sorted(set(reasons))
+    text = _text(messages)
+    if text is not None:
+        return text, "text", proposals, sorted(set(reasons))
+    return (
+        (original if isinstance(original, str) else canonical(original)),
+        "canonical_json",
+        proposals,
+        sorted(set(reasons)),
+    )
 
 
 def tool_identity(span: dict) -> str | None:

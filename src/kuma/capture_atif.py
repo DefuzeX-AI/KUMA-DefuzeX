@@ -161,7 +161,9 @@ def capture_to_atif(
             Omission inherits the stored privacy marker; True rejects raw input.
             Local preservation warns; it never grants upload or paid-Judge consent.
     Returns:
-        Plain ATIF-v1.8 dict usable with prepare_atif()/upload_atif(). One step per
+        Plain ATIF-v1.8 dict usable with prepare_atif()/upload_atif(). One initial
+        user step contains the authorized capture objective with source provenance.
+        It is a task declaration, never reconstructed model input history. One agent step per
         recorded chat/text_completion invocation with retained output, not per span.
         Model input histories remain source metadata, never additional activity.
         Explicit call IDs associate tool results; missing/ambiguous associations and
@@ -231,8 +233,26 @@ def capture_to_atif(
             "Capture has no recorded model output to assemble; original capture is unchanged"
         )
     digest = hashlib.sha256(canonical(source).encode("utf-8")).hexdigest()
+    steps.insert(
+        0,
+        {
+            "source": "user",
+            "message": source["requirements"]["objective"],
+            "extra": {
+                "kuma": {
+                    "source_capture_id": source["capture_id"],
+                    "source_sha256": digest,
+                    "source_pointer": "/requirements/objective",
+                }
+            },
+        },
+    )
+    for index, step in enumerate(steps, 1):
+        step["step_id"] = index
     document_id = hashlib.sha256(
-        canonical(["kuma.capture_atif.v1", digest, agent]).encode()
+        canonical(
+            ["kuma.capture_atif.v1", "task_text_projection_v2", digest, agent]
+        ).encode()
     ).hexdigest()
     result = {
         "schema_version": "ATIF-v1.8",

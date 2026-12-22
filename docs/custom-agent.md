@@ -31,9 +31,51 @@ becomes a list. A nested business object is retained or omitted as a whole.
 Valid arguments previously lost alongside unsupported values may now be
 retained in plaintext. Apply masks before sharing.
 
+## Map your Agent without a custom adapter
+
+For an existing finalized capture, use `capture_to_atif` with explicit Agent name
+and version. Version 0.11.4 adds one user step from the authorized capture task
+objective. Model input histories remain context. They are never new questions.
+Only unambiguous assistant text parts become display text. Media, reasoning and
+multiple candidates remain canonical source data. Ordinary assistant JSON strings
+stay literal text. Conversion preserves source spans and never runs or uploads.
+
+For fully custom or genuine multi-turn logs, write standard ATIF-v1.8 directly.
+Map each actual user turn to `source="user"` and each actual Agent reply to
+`source="agent"`, with ordered unique integer `step_id` and recorded `message`.
+Declare nonblank `agent.name` and `agent.version`. Map your dispatch ID to
+`tool_calls[].tool_call_id`, name to `function_name`, JSON inputs to `arguments`,
+and each actual result to `observation.results[].source_call_id` with the same ID.
+Keep failures and missing results explicit. Never copy a proposal into a result.
+Native `tool_call`/`tool_result` events are a separate review-bundle path and do
+not automatically create conversational turns.
+
+Run [the offline success/failure self-check](../examples/custom_agent_atif.py):
+`python examples/custom_agent_atif.py`. All its data is labeled synthetic.
+`prepare_atif` checks supported format, bounds and privacy admission. It does not
+prove tool execution or validate every semantic association. The example separately
+asserts call/result IDs and includes a mismatched-ID negative control.
+
+### Copy this task to Codex
+
+```text
+Read this guide and inspect my real repository before changing anything. Choose
+existing KUMA capture export, direct standard ATIF for recorded multi-turn logs,
+or native events for non-conversational evidence. Show the exact source fields
+for user input, Agent output, tool arguments, actual results and stable call IDs.
+Implement the smallest mapping or missing observation points. Preserve business
+behavior, real content/types, errors and privacy choices. Do not infer aliases,
+invent missing calls/results/identities, treat history as fresh user turns, expose
+secrets, change provider requests, upload, or run paid Judge. Use synthetic local
+success and failure fixtures. Assert user/reply text, ordering, immutable source,
+tool-ID association and a mismatched-ID negative control, then prepare locally.
+Report commands, exact results, changed paths and remaining gaps. If source data
+is absent, explain what must be recorded next time instead of fabricating it.
+```
+
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.0`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.4`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished

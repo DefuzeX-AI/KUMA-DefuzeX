@@ -6,6 +6,17 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.4 release notes
+
+- New capture-to-ATIF exports include one user task step from the finalized
+  requirements objective, with source provenance. Model histories stay context.
+- Unambiguous GenAI assistant text parts render as text. Mixed media, reasoning,
+  multiple candidates and unknown structures remain canonical source data.
+- Existing ATIF imports and uploads are unchanged. New exports have shifted step
+  indices and derived content hashes. Local conversion grants no upload permission.
+- Custom-Agent guides include explicit mapping and an offline synthetic self-check.
+  Optional patch update. No model execution, automatic installation or server change.
+
 ## 0.11.3 release notes
 
 - Local observation budgets prefer shedding repeated state, then omit oversized

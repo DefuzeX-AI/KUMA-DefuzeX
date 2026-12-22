@@ -25,9 +25,42 @@ print(attrs["gen_ai.tool.call.result"])
 
 使用 0.11.2 时，请在采集结束前等待工具执行完成。本地工具无需安装 OpenTelemetry。请查看 `session.export()["reasons"]` 判断参数是否完整。单个参数不支持或超长时，仍可保留其他参数。参数总大小仍有限制。元组参数会转成列表，嵌套的业务对象按整体保留或省略。以前跟随无效值一起丢失的其他参数，现在可能以明文保留，分享前请先脱敏。
 
+## 自定义 Agent 的标准映射
+
+已有完整 capture 时，调用 `capture_to_atif` 并明确声明 Agent 名称和版本。
+0.11.4 只从已授权 capture 的任务 objective 生成一次 user 首步。
+模型输入历史仍是上下文，不会猜成新提问。明确的 assistant 文本片段可直接显示，
+媒体、推理、多候选保留原结构。助手输出的普通 JSON 字符串仍是原文本。
+转换不运行 Agent、不上传，也不改变源 span。
+
+完全自定义或真实多轮日志可直接生成 ATIF-v1.8。实际用户轮次用 `source="user"`，
+实际回复用 `source="agent"`，每步给出有序唯一整数 `step_id` 和原 `message`。
+明确提供非空 `agent.name`、`agent.version`。把实际调度 ID 映射为
+`tool_calls[].tool_call_id`，工具名为 `function_name`，JSON 参数为 `arguments`，
+真实结果的 `observation.results[].source_call_id` 必须引用同一 ID。
+保留失败与缺失，不把工具提议复制成执行结果。原生 tool_call/tool_result events
+是另一条评审包路径，不会自动生成对话轮次。
+
+运行[离线成功与失败自检](../examples/custom_agent_atif.py)：
+`python examples/custom_agent_atif.py`。示例明确使用合成数据。
+`prepare_atif` 检查格式、大小和隐私准入，不证明工具执行或所有语义关联。
+示例另外断言输入、回复及工具 ID，并验证错误 ID 的负例。
+
+### 复制给 Codex 的任务
+
+```text
+先读本文并检查我的真实仓库。选择已有 KUMA capture 导出、直接标准 ATIF 多轮日志，
+或适合非对话证据的原生 events。列出实际用户输入、Agent 输出、工具参数、真实结果
+和稳定调用 ID 对应的源字段。只做最小映射或必要采集补点，保持业务行为、原值类型、
+错误和隐私选择。不要猜别名、造缺失调用/结果/身份、把历史当新提问、泄密、改供应商
+请求、上传或付费 Judge。用合成数据跑本地成功与失败样例，断言用户/回复文本、顺序、
+源数据不变、工具 ID 关联及错误 ID 负例，再本地 prepare。报告命令、真实结果、修改
+路径和缺口。缺数据时说明下次该记录什么，不补造历史。
+```
+
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.0`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.4`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished
