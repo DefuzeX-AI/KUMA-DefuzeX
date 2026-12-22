@@ -50,7 +50,7 @@ def main():
             atif = capture_to_atif(
                 session.export(), agent_name="Offline demo", agent_version="1"
             )
-            assert session.persistence_status == "saved" and len(atif["steps"]) == 1
+            assert session.persistence_status == "saved" and len(atif["steps"]) == 2
             print("Local capture and ATIF: PASS; no upload or Judge")
 
 

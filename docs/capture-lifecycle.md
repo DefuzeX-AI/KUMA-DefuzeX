@@ -73,6 +73,13 @@ explicitly reviews that capture. Basic use needs no ATIF or requirements file.
 
 ## Local ATIF assembly
 
+Version 0.11.4 prepends one source-bound user task from the finalized capture
+objective. Later steps represent actual recorded model outputs. Input history is
+context and never becomes additional user turns. Text-only GenAI assistant parts
+render as text. Media, reasoning, multiple candidates and unknown structures stay
+canonical JSON with original source spans. Existing ATIF imports are unchanged.
+See the [custom-Agent mapping and offline check](custom-agent.md#map-your-agent-without-a-custom-adapter).
+
 ### Decorate one complete invocation or exclude a dynamic scope
 
 ```python

@@ -51,6 +51,9 @@ Minor upgrade reminders never install automatically; existing APIs and keys rema
 compatible. See [Releases](docs/releases.md) for 0.11.2 (tool inputs, async outcomes and parent links), 0.11.1 (`@kuma.tool` and optional
 `tool_result` arguments) and earlier notes.
 
+0.11.4 improves capture-to-ATIF Chat text and task provenance. Custom Agents can
+follow the [standard mapping and copy-to-Codex task](docs/custom-agent.md#map-your-agent-without-a-custom-adapter).
+
 0.11.3 prioritizes model/tool evidence in large local graph captures under the
 unchanged 5 MiB cap. See [budget and review limits](docs/observation.md#budgeting-large-graphs-0113).
 
