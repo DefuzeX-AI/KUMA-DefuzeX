@@ -234,7 +234,11 @@ def _prepare_capture_atif(document, profile, *, redact_sensitive):
     from .capture_atif import capture_to_atif
     from .trajectory_atif import prepare_atif
 
-    atif = capture_to_atif(document, redact_sensitive=redact_sensitive)
+    # Grouping is an outer import attribute, not captured execution evidence.
+    # Keep standalone capture_to_atif's full-source provenance unchanged.
+    source = dict(document)
+    source.pop("run_name", None)
+    atif = capture_to_atif(source, redact_sensitive=redact_sensitive)
     bundle = prepare_atif(
         profile["objective"],
         atif,
