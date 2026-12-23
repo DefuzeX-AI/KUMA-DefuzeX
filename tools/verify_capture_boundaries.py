@@ -131,12 +131,45 @@ class CaptureBoundaryTests(unittest.TestCase):
                 Path(__file__).parent / "fixtures/trajectory/capture_atif_071.json"
             ).read_text(encoding="utf-8")
         )
-        # Keep the historical missing call-ID record as a negative control.
-        with self.assertRaises(ValidationError) as missing:
-            core._review_inputs(old, None, None, accept_media_omission=False)
-        self.assertEqual(missing.exception.code, "tool_id_missing")
-        # Keep the historical file immutable; use the existing complete synthetic
-        # review fixture as the separate protected key/replay positive control.
+        # The historical ToolMessage records its ID inside the actual result.
+        from kuma._trace_check import _analyze
+        from kuma.capture_atif import capture_to_atif
+
+        result = capture_to_atif(old)
+        first, final = result["steps"][1:]
+        self.assertEqual(first["message"], "")
+        self.assertEqual(final["message"], "Completed fixture work.")
+        self.assertEqual(len(first["tool_calls"]), 1)
+        self.assertEqual(len(first["observation"]["results"]), 1)
+        self.assertEqual(first["tool_calls"][0]["tool_call_id"], "call-0")
+        self.assertEqual(first["observation"]["results"][0]["source_call_id"], "call-0")
+        self.assertEqual(
+            first["extra"]["kuma"]["source_span"], old["observation"]["spans"][5]
+        )
+        self.assertEqual(_analyze(result)["exit_code"], 0)
+        core._review_inputs(old, None, None, accept_media_omission=False)
+        for conflict in (False, True):
+            damaged = copy.deepcopy(old)
+            attrs = damaged["observation"]["spans"][8]["attributes"]
+            if conflict:
+                attrs["gen_ai.tool.call.id"] = "different-call"
+            else:
+                del attrs["gen_ai.tool.call.result"]["data"]["tool_call_id"]
+            with self.assertRaises(ValidationError) as missing:
+                core._review_inputs(damaged, None, None, accept_media_omission=False)
+            self.assertEqual(
+                missing.exception.code,
+                "tool_identity_mismatch" if conflict else "tool_id_missing",
+            )
+        invalid = copy.deepcopy(old)
+        message = invalid["observation"]["spans"][5]["model_content"]["output"][
+            "value"
+        ]["generations"][0][0]["message"]["kwargs"]
+        message["invalid_tool_calls"] = [{"name": "calculate", "args": "invalid"}]
+        with self.assertRaises(ValidationError) as invalid_call:
+            core._review_inputs(invalid, None, None, accept_media_omission=False)
+        self.assertEqual(invalid_call.exception.code, "reply_structured")
+        # Keep the historical file immutable and the protected replay control.
         complete = json.loads(
             (Path(__file__).parent / "fixtures/trajectory/capture.v1.json").read_text(
                 encoding="utf-8"

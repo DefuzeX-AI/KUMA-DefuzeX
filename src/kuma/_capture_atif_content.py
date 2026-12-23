@@ -156,6 +156,22 @@ def _message_proposals(message: dict) -> Any:
     return candidates
 
 
+def _text_fields(message: dict) -> set[str]:
+    """Exclude standard AIMessage bookkeeping only when it carries no invalid calls."""
+    fields = set(message)
+    if message.get("type") != "ai":
+        return fields
+    for name in ("response_metadata", "usage_metadata"):
+        if name in message and (
+            message[name] is None or isinstance(message[name], dict)
+        ):
+            fields.remove(name)
+    for name, empty in (("invalid_tool_calls", []), ("additional_kwargs", {})):
+        if name in message and message[name] == empty:
+            fields.remove(name)
+    return fields
+
+
 def _text(messages: list[dict] | None) -> str | None:
     """Render genuine text and allow a verified textless tool-call message."""
     if messages is None or len(messages) != 1:
@@ -164,7 +180,7 @@ def _text(messages: list[dict] | None) -> str | None:
     if (
         message.get("role") in (None, "assistant")
         and message.get("type") in (None, "ai")
-        and set(message)
+        and _text_fields(message)
         <= {
             "role",
             "name",
@@ -283,8 +299,8 @@ def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
     )
 
 
-def tool_identity(span: dict) -> str | None:
-    """Read an explicit tool-call identity without guessing from timing or tool name."""
+def tool_identity_resolution(span: dict) -> tuple[str | None, bool]:
+    """Resolve explicit tool IDs and report disagreement without guessing an identity."""
     attributes = span["attributes"]
     identities = []
     if "gen_ai.tool.call.id" in attributes:
@@ -297,5 +313,11 @@ def tool_identity(span: dict) -> str | None:
     if identities and all(
         isinstance(v, str) and v and v == identities[0] for v in identities
     ):
-        return identities[0]
-    return None
+        return identities[0], False
+    explicit = {v for v in identities if isinstance(v, str) and v.strip()}
+    return None, len(explicit) > 1
+
+
+def tool_identity(span: dict) -> str | None:
+    """Read an explicit tool-call identity without guessing from timing or tool name."""
+    return tool_identity_resolution(span)[0]

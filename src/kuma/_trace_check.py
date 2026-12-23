@@ -8,7 +8,7 @@ import stat
 import warnings
 from pathlib import Path
 
-from ._capture_atif_content import _proposal, render_output
+from ._capture_atif_content import _proposal, render_output, tool_identity_resolution
 from ._trace_admission import AdmissionError, admit, partition_source
 from .errors import ValidationError
 from .repository.case_artifact_io import _unique_object
@@ -115,27 +115,31 @@ def _content(check, value, location, code):
 
 
 def _model(check, span, loc):
-    """Check retained model input/reply without labeling execution failure a capture failure."""
+    """Check recorded input/reply and return whether output is only tool proposals."""
     fields = span["model_content"]
     if fields["input"]["status"] not in {"present", "redacted"}:
         check.add("model_input_missing", loc + "/model_content/input")
-    if span["status"] == "error":
-        return
+    failed = span["status"] == "error"
     if fields["output"]["status"] not in {"present", "redacted"}:
-        check.add("reply_missing", loc + "/model_content/output")
-        return
+        if not failed:
+            check.add("reply_missing", loc + "/model_content/output")
+        return False
     text, representation, proposals, reasons = render_output(fields["output"]["value"])
-    if representation != "text" or reasons:
-        check.add("reply_structured", loc + "/model_content/output")
-    elif not proposals and not _text(text):
-        check.add("reply_missing", loc + "/model_content/output")
+    if not failed:
+        if representation != "text" or reasons:
+            check.add("reply_structured", loc + "/model_content/output")
+        elif not proposals and not _text(text):
+            check.add("reply_missing", loc + "/model_content/output")
+    return representation == "text" and bool(proposals) and not _text(text)
 
 
 def _tool_span(check, span, loc, seen):
     """Inspect actual same-span tool arguments/results, preserving explicit error semantics."""
-    identity = span["attributes"].get("gen_ai.tool.call.id")
+    identity, conflict = tool_identity_resolution(span)
     key = (span["trace_id"], identity)
-    if not _text(identity):
+    if conflict:
+        check.add("tool_identity_mismatch", loc + "/attributes")
+    elif not _text(identity):
         check.add("tool_id_missing", loc + "/attributes")
     elif key in seen:
         check.add("tool_id_duplicate", loc + "/attributes")
@@ -159,15 +163,6 @@ def _tool_span(check, span, loc, seen):
             )
 
 
-def _proposal_only(span):
-    """Recognize recorded tool proposals that supply no readable assistant text."""
-    field = span["model_content"]["output"]
-    if field["status"] not in {"present", "redacted"}:
-        return False
-    text, representation, proposals, _ = render_output(field["value"])
-    return representation == "text" and bool(proposals) and not _text(text)
-
-
 def _observation_quality(
     check, observation, span_locations, summary_location, activity_location
 ):
@@ -176,9 +171,8 @@ def _observation_quality(
     activity, seen, models = False, set(), []
     for span, loc in zip(observation["spans"], span_locations, strict=True):
         if "model_content" in span:
-            models.append(span)
             activity = True
-            _model(check, span, loc)
+            models.append(_model(check, span, loc))
         if "tool_content_status" in span:
             activity = True
             _tool_span(check, span, loc, seen)
@@ -186,11 +180,7 @@ def _observation_quality(
         check.add("reply_missing", activity_location)
     elif not models and observation["execution_status"] == "completed":
         check.add("reply_unverified", activity_location)
-    if (
-        observation["execution_status"] == "completed"
-        and models
-        and all(_proposal_only(s) for s in models)
-    ):
+    if observation["execution_status"] == "completed" and models and all(models):
         check.add("reply_missing", activity_location)
     reasons = set(observation["reasons"])
     intentional = "user_blocked" in reasons and reasons <= {

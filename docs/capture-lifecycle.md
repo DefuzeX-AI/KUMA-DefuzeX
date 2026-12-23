@@ -289,6 +289,9 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   null, media and reasoning bodies remain source-only with an empty message and
   original typed metadata. The upload gate rejects unresolved projection gaps
   rather than treating serialized protocol JSON as a conversational reply.
+  Standard AIMessage response/usage metadata and empty invalid-call lists do not
+  obstruct recorded text. Nonempty invalid-call lists remain unresolved. Actual
+  ToolMessage result IDs are recognized; conflicting explicit IDs fail local checks.
 - Empty captures without projectable activity fail safely rather than invent an
   empty step. Actual standalone tool dispatches retain their call IDs and observed
   results; they are not model proposals. Completed captures without a real final
