@@ -684,7 +684,7 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 
 <!-- api-parameters:capture_to_atif:end -->
 
-**Returns:** Detached ATIF-v1.8 dict. Model calls with recorded outputs become steps; explicit tool-call IDs associate actual results. Container spans and unassociated or missing-output spans remain in `extra.kuma_capture.unmapped_spans`. Structured/media values are labeled canonical-JSON text, with original typed bodies preserved in source metadata.
+**Returns:** Detached ATIF-v1.8 dict. Model calls with recorded outputs become steps; explicit tool-call IDs associate actual results. Tool-only steps have empty messages. Mixed text/tool calls retain actual text in order. Unknown model bodies remain source-only with empty messages and original typed metadata. Container spans and unassociated or missing-output spans remain in `extra.kuma_capture.unmapped_spans`.
 
 **Raises:** ValidationError on invalid declaration/capture, no projectable model output, or existing four-MiB/depth-32 preparation bounds. No truncation or fake empty step.
 

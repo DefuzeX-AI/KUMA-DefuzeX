@@ -8,7 +8,7 @@ import stat
 import warnings
 from pathlib import Path
 
-from ._capture_atif_content import render_output
+from ._capture_atif_content import _proposal, render_output
 from ._trace_admission import AdmissionError, admit, partition_source
 from .errors import ValidationError
 from .repository.case_artifact_io import _unique_object
@@ -39,7 +39,7 @@ FIXES = {
     "reply_missing": "Record the actual final reply when produced. Preserve failure when no reply was produced.",
     "reply_unverified": "No final reply can be verified from this recording. Tool results alone do not establish conversational text. If a reply was produced, record explicit native user/agent messages, standard ATIF steps or a captured model output. For tool-only work, retain this scope limitation; do not invent a reply.",
     "reply_structured": "Inspect the original structured output and map observed text only. Keep media and reasoning intact.",
-    "reply_serialized_container": "This looks like a serialized GenAI message container. Inspect the original capture and re-export. Do not rewrite historical text by guessing.",
+    "reply_serialized_container": "This looks like a serialized assistant message container. Inspect the original capture and re-export actual text and structured tool calls. Do not rewrite historical text by guessing.",
     "atif_events_require_source": "Check the original standard ATIF JSON instead of its prepared atif.step event wrapper. Do not invent native events or terminal states.",
     "model_input_missing": "Record actual model input at its boundary, subject to your privacy rules.",
     "tool_arguments_missing": "Snapshot actual JSON arguments before dispatch. Empty objects are valid.",
@@ -123,11 +123,11 @@ def _model(check, span, loc):
         return
     if fields["output"]["status"] not in {"present", "redacted"}:
         check.add("reply_missing", loc + "/model_content/output")
-    elif render_output(fields["output"]["value"])[2]:
         return
-    elif render_output(fields["output"]["value"])[1] != "text":
+    text, representation, proposals, reasons = render_output(fields["output"]["value"])
+    if representation != "text" or reasons:
         check.add("reply_structured", loc + "/model_content/output")
-    elif not _text(render_output(fields["output"]["value"])[0]):
+    elif not proposals and not _text(text):
         check.add("reply_missing", loc + "/model_content/output")
 
 
@@ -165,7 +165,7 @@ def _proposal_only(span):
     if field["status"] not in {"present", "redacted"}:
         return False
     text, representation, proposals, _ = render_output(field["value"])
-    return bool(proposals) and (representation != "text" or not _text(text))
+    return representation == "text" and bool(proposals) and not _text(text)
 
 
 def _observation_quality(
@@ -186,7 +186,11 @@ def _observation_quality(
         check.add("reply_missing", activity_location)
     elif not models and observation["execution_status"] == "completed":
         check.add("reply_unverified", activity_location)
-    if models and all(_proposal_only(s) for s in models):
+    if (
+        observation["execution_status"] == "completed"
+        and models
+        and all(_proposal_only(s) for s in models)
+    ):
         check.add("reply_missing", activity_location)
     reasons = set(observation["reasons"])
     intentional = "user_blocked" in reasons and reasons <= {
@@ -312,27 +316,42 @@ def _serialized_reply(message):
     """Recognize a narrow serialized GenAI container for advice only, never transformation."""
     try:
         value = json.loads(message, object_pairs_hook=_unique_object)
-        return (
-            isinstance(value, list)
-            and bool(value)
-            and all(
-                isinstance(m, dict)
-                and m.get("role") == "assistant"
-                and set(m) <= {"role", "name", "id", "finish_reason", "parts"}
-                and isinstance(m.get("parts"), list)
-                and bool(m["parts"])
-                and all(
-                    isinstance(p, dict)
-                    and p.get("type") == "text"
-                    and isinstance(p.get("content"), str)
-                    and set(p) <= {"type", "content"}
-                    for p in m["parts"]
-                )
-                for m in value
-            )
-        )
+        values = value if isinstance(value, list) else [value]
+        return bool(values) and all(_serialized_message(m) for m in values)
     except (ValueError, TypeError, RecursionError):
         return False
+
+
+def _serialized_message(message):
+    """Recognize only closed serialized assistant containers, not arbitrary JSON answers."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    parts = message.get("parts")
+    if (
+        isinstance(parts, list)
+        and parts
+        and set(message) <= {"role", "name", "id", "finish_reason", "parts"}
+    ):
+        return all(
+            isinstance(part, dict)
+            and (
+                (
+                    set(part) == {"type", "content"}
+                    and part["type"] == "text"
+                    and isinstance(part["content"], str)
+                )
+                or (part.get("type") == "tool_call" and _proposal(part) is not None)
+            )
+            for part in parts
+        )
+    calls = message.get("tool_calls")
+    return (
+        set(message) <= {"role", "name", "id", "finish_reason", "content", "tool_calls"}
+        and (message.get("content") is None or isinstance(message["content"], str))
+        and isinstance(calls, list)
+        and bool(calls)
+        and all(_proposal(call) is not None for call in calls)
+    )
 
 
 def _atif_results(check, step, loc, calls, results):
@@ -379,6 +398,36 @@ def _atif_capture_spans(value, capture, location):
         )
 
 
+def _check_capture_step_messages(check, value, location):
+    """Bind projected chat/proposals to retained source spans, including old exports."""
+    from ._json_values import canonical_text
+
+    for index, step in enumerate(value["steps"]):
+        loc = location + f"/steps/{index}"
+        provenance = _object(_object(step.get("extra")).get("kuma"))
+        if (
+            provenance.get("tool_call_origin") == "recorded_dispatch"
+            and step.get("message") != ""
+        ):
+            check.add("capture_projection_invalid", loc + "/message")
+        span = provenance.get("source_span")
+        if not isinstance(span, dict) or "model_content" not in span:
+            continue
+        field = span["model_content"]["output"]
+        if field["status"] not in {"present", "redacted"}:
+            continue
+        text, representation, proposals, _ = render_output(field["value"])
+        if (
+            step.get("message") != text
+            or provenance.get("message_representation") != representation
+        ):
+            check.add("capture_projection_invalid", loc + "/message")
+        if canonical_text(step.get("tool_calls", []), ascii=False) != canonical_text(
+            proposals, ascii=False
+        ):
+            check.add("capture_projection_invalid", loc + "/tool_calls")
+
+
 def _atif_capture_quality(check, value, location):
     """Keep original captured I/O gaps visible after the standard ATIF conversion."""
     from .trajectory_privacy import capture_atif_policy, local_observation
@@ -404,6 +453,7 @@ def _atif_capture_quality(check, value, location):
         prefix + "/observation_metadata/capture_summary",
         prefix + "/observation_metadata",
     )
+    _check_capture_step_messages(check, value, location)
     for index, record in enumerate(capture["unmapped_spans"]):
         if record.get("reason") == "tool_association_unavailable":
             check.add("tool_result_orphan", prefix + f"/unmapped_spans/{index}")

@@ -164,6 +164,7 @@ def _dispatch_step(span, proposals):
         return None
     return {
         "source": "agent",
+        "message": "",
         "tool_calls": [
             {"tool_call_id": identity, "function_name": name, "arguments": arguments}
         ],
@@ -233,8 +234,9 @@ def capture_to_atif(
         Model input histories remain source metadata, never additional activity.
         Explicit call IDs associate tool results; missing/ambiguous associations and
         container spans remain in extra.kuma_capture.unmapped_spans with reasons.
-        Structured/media results use labeled canonical JSON text with original typed
-        bodies in source_span. No media is fetched, decoded or claimed understood.
+        Tool-only steps have empty messages. Mixed text and tool proposals preserve
+        actual text and use structured calls; opaque model bodies stay source-only.
+        Original typed results remain in source_span; no media is fetched or interpreted.
     Raises:
         ValidationError: Invalid capture/declaration/policy, no projectable recorded
             model output, or existing four-MiB/depth-32 preparation bound exceeded.
@@ -317,8 +319,14 @@ def capture_to_atif(
     for index, step in enumerate(steps, 1):
         step["step_id"] = index
     projection = (
-        "task_text_projection_v3"
+        "task_text_projection_v4"
         if independent
+        or any(
+            step.get("tool_calls")
+            or step.get("extra", {}).get("kuma", {}).get("message_representation")
+            == "source_only"
+            for step in steps
+        )
         or spans
         != sorted(spans, key=lambda span: (span["start_time_unix_nano"], *_key(span)))
         else "task_text_projection_v2"

@@ -283,11 +283,12 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   with stable reasons. Capture gaps/status stay in `observation_metadata`.
 - Step order is deterministic start-time then recorded capture order, a presentation
   order only. It does not linearize parallel causality or invent subagents.
-- Explicit text stays text. Structured/null/media outputs use labeled canonical-JSON
-  text; the original typed body remains in metadata. Media references are not fetched,
-  decoded or interpreted. Unsupported body layouts remain intact, but their tool
-  proposals may not be projected. Consumers must consult projection reasons and
-  original typed source metadata rather than treat every rendered message as prose.
+- Explicit text stays text, including literal JSON answers. Tool-only steps have
+  empty messages; mixed supported text/tool-call outputs preserve recorded text
+  order and put calls/results only in structured fields. Unknown, multi-candidate,
+  null, media and reasoning bodies remain source-only with an empty message and
+  original typed metadata. The upload gate rejects unresolved projection gaps
+  rather than treating serialized protocol JSON as a conversational reply.
 - Empty captures without projectable activity fail safely rather than invent an
   empty step. Actual standalone tool dispatches retain their call IDs and observed
   results; they are not model proposals. Completed captures without a real final

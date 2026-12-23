@@ -8,6 +8,10 @@ new functionality to an old release as a substitute for a new version.
 
 ## 0.11.8 release notes
 
+- ATIF chat messages contain observed text only. Pure tool calls have empty
+  messages, mixed text/tool calls retain text order, and opaque model bodies stay
+  in source metadata. Local upload checks catch duplicated assistant containers.
+
 - All new SDK capture-derived trajectory imports use standard ATIF; span-only
   capture submissions remain local. Both original and converted content must
   pass local checks. Standalone actual tool dispatches retain their recorded

@@ -580,6 +580,51 @@ class CheckTraceTests(unittest.TestCase):
         value["steps"] = [{**first, "message": " "}, reply]
         self.assertIn("task_missing", self.codes(value))
 
+    def test_serialized_tool_container_is_not_a_user_facing_reply(self):
+        from kuma.errors import ValidationError
+        from kuma.trajectory_client import TrajectoryClient
+
+        call = {"type": "tool_call", "id": "c", "name": "measure", "arguments": {}}
+        part = {"type": "text", "content": "Checking"}
+        candidate = TrajectoryClient.__new__(TrajectoryClient)
+        with patch.object(candidate, "_backend", create=True) as transport:
+            for body in (
+                [{"role": "assistant", "parts": [call]}],
+                [{"role": "assistant", "parts": [part, call, part]}],
+                [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "c",
+                                "type": "function",
+                                "function": {"name": "measure", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                ],
+            ):
+                value = atif()
+                value["steps"][-1]["message"] = json.dumps(body)
+                self.assertIn("reply_serialized_container", self.codes(value))
+                with self.assertRaises(ValidationError) as caught:
+                    candidate.upload_atif(value, submission()["requirements"])
+                self.assertEqual(caught.exception.code, "reply_serialized_container")
+            transport.json.assert_not_called()
+
+            # A genuine JSON answer remains ordinary recorded text.
+            value = atif()
+            value["steps"][-1]["message"] = '{"score":0}'
+            self.assertEqual(_analyze(value)["exit_code"], 0)
+
+            class Sent(Exception):
+                pass
+
+            transport.json.side_effect = Sent
+            with self.assertRaises(Sent):
+                candidate.upload_atif(value, submission()["requirements"])
+
     def test_no_values_or_arbitrary_fields_in_findings(self):
         secret = "synthetic-secret-value"
         value = {"task": secret, "events": [{"event": "custom", secret: secret}]}

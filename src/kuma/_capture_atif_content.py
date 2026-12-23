@@ -76,7 +76,10 @@ def _messages(value: Any) -> list[dict] | None:
                 if all(isinstance(m, dict) for m in value["output"])
                 else None
             )
-        if value.get("role") == "assistant" or value.get("type") == "ai":
+        if value.get("role") == "assistant" or value.get("type") in (
+            "ai",
+            "function_call",
+        ):
             return [value]
     if isinstance(value, list) and value and all(isinstance(m, dict) for m in value):
         return value
@@ -154,14 +157,13 @@ def _message_proposals(message: dict) -> Any:
 
 
 def _text(messages: list[dict] | None) -> str | None:
-    """Render only one unambiguous recorded text message without dropping rich parts."""
+    """Render genuine text and allow a verified textless tool-call message."""
     if messages is None or len(messages) != 1:
         return None
     message = messages[0]
     if (
         message.get("role") in (None, "assistant")
         and message.get("type") in (None, "ai")
-        and isinstance(message.get("content"), str)
         and set(message)
         <= {
             "role",
@@ -173,7 +175,17 @@ def _text(messages: list[dict] | None) -> str | None:
             "tool_calls",
         }
     ):
-        return message["content"]
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        calls = message.get("tool_calls")
+        if (
+            content is None
+            and isinstance(calls, list)
+            and calls
+            and all(_proposal(call) is not None for call in calls)
+        ):
+            return ""
     parts = message.get("parts")
     if (
         message.get("role") == "assistant"
@@ -183,31 +195,67 @@ def _text(messages: list[dict] | None) -> str | None:
         and parts
         and all(
             isinstance(p, dict)
-            and set(p) == {"type", "content"}
-            and p["type"] == "text"
-            and isinstance(p["content"], str)
+            and (
+                (
+                    set(p) == {"type", "content"}
+                    and p["type"] == "text"
+                    and isinstance(p["content"], str)
+                )
+                or (p.get("type") == "tool_call" and _proposal(p) is not None)
+            )
             for p in parts
         )
     ):
-        return "".join(p["content"] for p in parts)
+        return "".join(p["content"] for p in parts if p["type"] == "text")
     return None
 
 
+def _responses_text(value, messages):
+    """Read a single explicit Responses message and its function calls, not candidates."""
+    if messages is None:
+        return None
+    if isinstance(value, dict):
+        if value.get("output") is not messages and value.get("type") != "function_call":
+            return None
+    elif not isinstance(value, list):
+        return None
+    text = []
+    for item in messages:
+        if item.get("type") == "function_call" and _proposal(item) is not None:
+            continue
+        if item.get("type") != "message" or item.get("role") != "assistant" or text:
+            return None
+        content = item.get("content")
+        if not isinstance(content, list) or not content:
+            return None
+        if not all(
+            isinstance(part, dict)
+            and part.get("type") == "output_text"
+            and isinstance(part.get("text"), str)
+            and set(part) <= {"type", "text", "annotations", "logprobs"}
+            for part in content
+        ):
+            return None
+        text.append("".join(part["text"] for part in content))
+    return "".join(text) if text or messages else None
+
+
 def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
-    """Render one recorded inference, retaining unsupported results as canonical JSON.
+    """Render genuine assistant text and structured proposals without serializing into chat.
 
     Collection already normalizes supported GenAI message JSON. Arbitrary strings stay text.
-    Structured, null, media,
-    multi-choice and other results use a labeled canonical-JSON representation;
+    Structured, null, media, multi-choice and unknown results remain source-only;
     their original typed value stays in the step's source span. Proposals are
     not execution facts. Missing IDs/arguments never acquire synthetic values.
     """
-    original = value
     if isinstance(value, str):
         return value, "text", [], []
     messages = _messages(value)
     if messages is None and isinstance(value, dict):
         messages = _indexed(value)
+    response_text = _responses_text(value, messages)
+    if messages is not None and len(messages) > 1 and response_text is None:
+        return "", "source_only", [], ["ambiguous_message_candidates"]
     proposals, reasons = [], []
     for message in messages or []:
         candidates = _message_proposals(message)
@@ -224,12 +272,12 @@ def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
     if len(set(ids)) != len(ids):
         proposals = []
         reasons.append("ambiguous_tool_proposal")
-    text = _text(messages)
+    text = response_text if response_text is not None else _text(messages)
     if text is not None:
         return text, "text", proposals, sorted(set(reasons))
     return (
-        (original if isinstance(original, str) else canonical(original)),
-        "canonical_json",
+        "",
+        "source_only",
         proposals,
         sorted(set(reasons)),
     )
