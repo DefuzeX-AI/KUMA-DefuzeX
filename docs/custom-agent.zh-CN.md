@@ -78,6 +78,14 @@ upload/request 本地预检，default_upload_preflight_checked 才为 true。已
 
 ### 记录范围与原生消息
 
+新的 capture 轨迹上传必须采用标准 ATIF，SDK 先验原始采集，再验转换后的
+ATIF 提交包，禁止静默回退 span。可声明 Agent 名称和版本，或两者均省略，
+使用明确标记的 KUMA 记录器身份；不猜 Agent 身份。prepare_observation 仍可
+本地检查，但其 span-only 提交不能上传。旧 capture 的评审请使用已有 trace ID
+或 operation UUID 恢复；确实要重新提交时，显式 capture_to_atif 后使用
+upload_atif，再主动请求新的评审。历史自动上传已确认 receipt 只读恢复，
+未知结果不自动重传。独立 observation 存储不变成 ATIF 轨迹导入。
+
 正式准入通过不等于已验证对话展示。evidence_scope 区分 native_tool_execution、
 native_messages_and_tools、atif_conversation_and_tools 和 capture_model_tool_boundaries。
 它表示本地检查到的记录字段，不承诺某个网站版本的展示或 Judge 结果。
@@ -97,8 +105,15 @@ native = {"task": "Actual recorded request", "events": [
 
 这只是合成对话声明。若实际调用工具，应保留真实输入与回复之间的工具参数、结果及
 相同调用 ID。每个未识别事件都会在数字位置报告 events_uninterpreted，即使同时有
-合法工具记录。通用上传仍可能允许该事件；检测缺口只表示无法验证其内容，不推断
+合法工具记录。自 0.11.8 起，SDK 上传前复用此检查；有无效输入或证据缺口时阻止新上传。不推断
 为何没采到，也不把线上故障归因给用户。保留原文，显式映射真实字段。
+修复采集后重新执行 `kuma check-trace FILE --json`。显式原文提交可加
+`--no-redact-sensitive` 检查相同隐私模式，此选项不代表同意上传。
+Python 错误的 `ValidationError.details["findings"]` 提供固定 code、location、fix。
+自动或显式上传本地 capture 被阻止时，仍保留本地文件并提供 `upload_findings`，
+即使关闭警告也可读取。已存轨迹 ID 的读取或评审不重新上传。
+显式 block 的内容仍排除；其他真实必需字段缺失仍报错。转换后的 capture 记录复用
+原摘要和 span 校验，不补造已省略的原始元数据。
 
 角色或正文错误分别报 message_role_invalid、message_content_invalid；缺用户消息
 报 task_missing；COMPLETED 对话在最新用户消息后没有回复时报 reply_missing。
@@ -152,7 +167,7 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.7`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.8`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished
@@ -161,6 +176,8 @@ from kuma.trajectory_requirements import requirements_template
 
 
 def adapt(row):
+    if row["kind"] in ("user_message", "agent_message"):
+        return {"event": row["kind"], "message": row["text"]}
     ids = {"tool_call_id": row["id"]} if "id" in row else {}
     if row["kind"] == "request":
         return tool_call(row["name"], row["params"], **ids)
@@ -185,9 +202,11 @@ def adapt(row):
 
 
 rows = [
+    {"kind": "user_message", "text": "Measure item A."},
     {"kind": "request", "id": "c1", "name": "measure", "params": {"item": "A"}},
     {"kind": "response", "id": "c1", "name": "measure", "success": True,
      "params": {"item": "A"}, "body": {"item": "A", "width_mm": 80}},
+    {"kind": "agent_message", "text": "Item A is 80 mm wide."},
     {"kind": "end", "state": "COMPLETED"},
 ]
 
@@ -210,7 +229,7 @@ print("events", len(saved),
       "failures", sum(e.get("ok") is False for e in outputs))
 ```
 
-预期输出为 `events 3 results 1 excerpts 0 failures 0`。这只说明记录能正确组装。改成自己的任务时，替换 `rows`、`adapt` 和任务目标、验收标准。不要照抄示例的测量值。
+预期输出为 `events 5 results 1 excerpts 0 failures 0`。这只说明记录能正确组装。改成自己的任务时，替换 `rows`、`adapt` 和任务目标、验收标准。不要照抄示例的测量值。
 
 ## 2. 只映射实际发生的事
 

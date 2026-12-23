@@ -34,7 +34,6 @@ from .errors import ConfigurationError, KumaTimeoutError, ProviderError, Validat
 from .evidence.trace import TraceEvidenceLimits
 from .mask import MaskSpansHook, validate_hook
 from .observation import _P, _R, observe
-from .trajectory_capture import prepare_observation
 from .trajectory_privacy import (
     REMOTE_WARNING,
     capture_content_mode,
@@ -243,6 +242,7 @@ class CaptureSession:
         self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
+        self.upload_findings: list[dict[str, str]] = []
         self.uploaded_trace_id: str | None = None
         self._redact_sensitive = capture_content_mode(redact_sensitive)
         validate_hook(mask_spans)
@@ -866,13 +866,10 @@ def _review_inputs(
         raise ValidationError(
             "Review requirements must retain the original captured task"
         )
-    if not document["observation"]["spans"]:
-        raise ValidationError(
-            "No spans retained; check instrumentation and session.bind(worker) "
-            "for worker threads before requesting Judge"
-        )
-    submission = prepare_observation(
-        document["observation"], profile, redact_sensitive=redact_sensitive
+    from ._trace_check import prepare_capture_upload
+
+    submission = prepare_capture_upload(
+        document, profile, redact_sensitive=redact_sensitive
     )
     seed = {"capture_id": document["capture_id"], "submission": submission}
     if "run_name" in document:
@@ -885,6 +882,27 @@ def _review_inputs(
         seed.update(review_engine="kuma.l1.v1", limits=limits)
     logical = key or "capture-" + hashlib.sha256(encoded(seed)).hexdigest()
     return submission, logical
+
+
+def _require_capture_review_migration(document, directory):
+    """Keep historical span imports and unknown paid attempts out of new cap reviews."""
+    from ._experiment_files import ProgressFile
+    from ._trace_check import reject_import
+
+    version = document["observation"]["sdk_version"]
+    try:
+        recorded_version = tuple(int(part) for part in version.split("."))
+    except ValueError:
+        recorded_version = ()
+    record = ProgressFile(directory / (document["capture_id"] + ".upload.json")).load()
+    if (record is None and recorded_version < (0, 11, 8)) or (
+        record is not None and record.get("trajectory_format") != "atif"
+    ):
+        reject_import(
+            "capture_atif_required",
+            "/observation/sdk_version",
+            "For a historical capture, resume the known trace ID or operation UUID. To deliberately submit new evidence, export ATIF and upload it explicitly before requesting a new review.",
+        )
 
 
 def _judge_options(
@@ -987,6 +1005,7 @@ def judge_capture(
         storage_path=storage_path,
         redact_sensitive=redact_sensitive,
     )
+    _require_capture_review_migration(document, directory)
     submission, key = _review_inputs(
         document,
         requirements,

@@ -195,6 +195,9 @@ class CaptureReviewCompatibilityTests(unittest.TestCase):
         self.storage.mkdir()
         self.directory = capture_directory(self.repo, self.storage, create=True)
         self.document = fixture("capture.v1.json")
+        # This is a newly captured synthetic review fixture, not a replay of
+        # any historic paid capture. The archived source fixture stays intact.
+        self.document["observation"]["sdk_version"] = "0.11.8"
         save_capture(self.directory, self.document)
         self.identifier = self.document["capture_id"]
         self.requests, self.executions = [], {}

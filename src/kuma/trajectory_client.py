@@ -352,7 +352,30 @@ def _request_data(
         raise ValidationError("Unsupported trajectory workspace action")
     if type(accept_media_omission) is not bool:
         raise ValidationError("accept_media_omission must be a boolean")
+    if action == "traces.import":
+        if (
+            not isinstance(data, Mapping)
+            or set(data)
+            - {"submission", "agent_version", "case_id", "tags", "run_name"}
+            or "submission" not in data
+        ):
+            raise ValidationError("Invalid trace import data")
+        _upload_data(
+            data["submission"],
+            agent_version=data.get("agent_version"),
+            case_id=data.get("case_id"),
+            tags=data.get("tags"),
+            run_name=data.get("run_name"),
+            redact_sensitive=redact_sensitive,
+        )
     safe = _safe(data, redact_sensitive=redact_sensitive)
+    if action == "traces.import":
+        from ._json_values import canonical_text
+
+        if canonical_text(safe, ascii=False) != canonical_text(data, ascii=False):
+            raise ValidationError(
+                "Trace import preflight would change supplied content"
+            )
     _workspace_input(action, safe)
     if (action in {"reviews.run", "reviews.start"} or idempotency_key is not None) and (
         not isinstance(idempotency_key, str)
@@ -434,13 +457,26 @@ class TrajectoryClient(_AsyncReviews):
             responses and audit/billing copies remain. Usage/preview are not reservations.
             A timeout is an unknown server outcome; retry explicitly with the same key, not a new key.
         """
-        safe = _request_data(
-            action,
-            data,
-            redact_sensitive=redact_sensitive,
-            accept_media_omission=accept_media_omission,
-            idempotency_key=idempotency_key,
-        )
+        if action == "traces.import":
+            from ._trace_check import reject_import, require_import_quality
+
+            data = require_import_quality(data, redact_sensitive=redact_sensitive)
+        try:
+            safe = _request_data(
+                action,
+                data,
+                redact_sensitive=redact_sensitive,
+                accept_media_omission=accept_media_omission,
+                idempotency_key=idempotency_key,
+            )
+        except ValidationError:
+            if action == "traces.import":
+                reject_import(
+                    "request_rejected",
+                    "/",
+                    "Check import metadata, privacy mode, size, nesting and optional idempotency key.",
+                )
+            raise
         if self._backend is None:
             raise AuthenticationError("Set KUMA_API_KEY or pass api_key to KumaClient.")
         mode = (
@@ -625,14 +661,13 @@ class TrajectoryClient(_AsyncReviews):
         Side Effects:
             One explicit Backend write; no model, credits or file changes.
         """
-        data = _upload_data(
-            submission,
-            agent_version=agent_version,
-            case_id=case_id,
-            tags=tags,
-            redact_sensitive=redact_sensitive,
-            run_name=run_name,
-        )
+        data = {
+            "submission": submission,
+            "agent_version": agent_version,
+            "case_id": case_id,
+            "tags": [] if tags is None else tags,
+            **({"run_name": run_name} if run_name is not None else {}),
+        }
         return self.request(
             "traces.import",
             data,
@@ -680,8 +715,10 @@ class TrajectoryClient(_AsyncReviews):
             One explicit Backend write using the existing Kuma key. No file/URL resolution,
             model calls or Judge credit consumption; the caller's source object is unchanged.
         """
+        from ._trace_check import require_upload_quality
         from .trajectory_atif import prepare_atif
 
+        document = require_upload_quality(document, redact_sensitive=redact_sensitive)
         profile = validate_requirements(requirements, redact_sensitive=redact_sensitive)
         bundle = prepare_atif(
             profile["objective"],

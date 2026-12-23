@@ -130,13 +130,15 @@ def _checked(value: dict, expected: dict) -> dict:
 def _prepare(session):
     """Bind exact saved task/evidence and consent, then persist before any dispatch."""
     from ._experiment_files import ProgressFile
-    from .trajectory_capture import prepare_observation
+    from ._trace_check import prepare_capture_upload
 
     raw = not session._redact_sensitive
-    if not session._document["observation"]["spans"]:
-        session.upload_status = "blocked"
-        session.upload_error = "empty_capture"
-        return None
+    store = ProgressFile(session._directory / (session.capture_id + ".upload.json"))
+    record = store.load()
+    if record is not None and record.get("trajectory_format") != "atif":
+        return _legacy_recovery(session, store, record, raw)
+    with warned_substep():
+        submission = prepare_capture_upload(session._document, redact_sensitive=not raw)
     consent = _consent(raw=raw)
     if consent is None:
         session.upload_status = "blocked" if raw else "disabled"
@@ -146,12 +148,6 @@ def _prepare(session):
             )
         return None
     profile, key = consent
-    with warned_substep():
-        submission = prepare_observation(
-            session._document["observation"],
-            session._document["requirements"],
-            redact_sensitive=not raw,
-        )
     binding = _binding(profile, raw)
     upload_args = {"submission": submission}
     if "run_name" in session._document:
@@ -159,7 +155,6 @@ def _prepare(session):
     # Unnamed sidecars keep their original bytes; named imports bind the label.
     body_hash = _digest(upload_args if "run_name" in upload_args else submission)
     request_key = "capture-upload-" + _digest([session.capture_id, binding, body_hash])
-    store = ProgressFile(session._directory / (session.capture_id + ".upload.json"))
     expected = {
         "schema_version": "kuma.capture_upload.v1",
         "revision": 0,
@@ -170,6 +165,7 @@ def _prepare(session):
         "state": "prepared",
         "trace_id": None,
         "error": None,
+        "trajectory_format": "atif",
     }
     if raw:
         expected.update(
@@ -178,7 +174,6 @@ def _prepare(session):
             grant_id=profile["grant_id"],
             redact_sensitive=False,
         )
-    record = store.load()
     if record is None:
         store.save(expected, None)
         record = expected
@@ -198,6 +193,58 @@ def _prepare(session):
     return store, attempt, upload_args, key
 
 
+def _legacy_recovery(session, store, record, raw):
+    """Never retransmit a historical span import; verify a saved receipt by read only."""
+    from .trajectory_capture import prepare_observation
+
+    consent = _consent(raw=raw)
+    if consent is None:
+        raise ConfigurationError(
+            "Matching upload consent is required", code="upload_auth_required"
+        )
+    profile, key = consent
+    binding = _binding(profile, raw)
+    with warned_substep():
+        submission = prepare_observation(
+            session._document["observation"],
+            session._document["requirements"],
+            redact_sensitive=not raw,
+        )
+    args = {"submission": submission}
+    if "run_name" in session._document:
+        args["run_name"] = session._document["run_name"]
+    digest = _digest(args if "run_name" in args else submission)
+    expected = {
+        "schema_version": "kuma.capture_upload.v1",
+        "revision": 0,
+        "capture_id": session.capture_id,
+        "binding": binding,
+        "content_sha256": digest,
+        "request_key": "capture-upload-"
+        + _digest([session.capture_id, binding, digest]),
+        "state": "prepared",
+        "trace_id": None,
+        "error": None,
+    }
+    if raw:
+        expected.update(
+            schema_version="kuma.capture_upload.v2",
+            content_policy=CONTENT_POLICY,
+            grant_id=profile["grant_id"],
+            redact_sensitive=False,
+        )
+    record = _checked(record, expected)
+    if record["state"] != "uploaded":
+        raise ConfigurationError(
+            "Historical span upload outcome is not confirmed. Recover the existing trace ID from workspace history; no new import was sent.",
+            code="upload_conflict",
+        )
+    payload = {"agent_version": None, "case_id": None, "tags": [], **args}
+    if raw:
+        payload["content_privacy"] = "raw"
+    return store, record, {"legacy_payload": payload}, key
+
+
 def _send(prepared):
     """Perform one existing trajectory upload, rechecking global consent before dispatch."""
     from .client import KumaClient
@@ -214,20 +261,42 @@ def _send(prepared):
             "Upload consent changed before dispatch", code="upload_conflict"
         )
     with warned_substep():
-        return (
-            KumaClient(api_key=key, base_url=API_BASE, timeout=15)
-            .trajectory(timeout=15)
-            .upload(
-                **upload_args,
-                idempotency_key=record["request_key"],
+        workspace = KumaClient(api_key=key, base_url=API_BASE, timeout=15).trajectory(
+            timeout=15
+        )
+        if "legacy_payload" in upload_args:
+            from ._json_values import canonical_text
+
+            result = workspace.request(
+                "traces.get",
+                {"id": record["trace_id"]},
                 redact_sensitive=not raw,
+                accept_media_omission=True,
             )
+            if result["id"] != record["trace_id"] or canonical_text(
+                result["payload"], ascii=False
+            ) != canonical_text(upload_args["legacy_payload"], ascii=False):
+                raise ConfigurationError(
+                    "Historical receipt did not match", code="upload_conflict"
+                )
+            return result
+        return workspace.upload(
+            **upload_args,
+            idempotency_key=record["request_key"],
+            redact_sensitive=not raw,
         )
 
 
 def _finish(session, prepared, response):
     """Publish validated remote identity only if no newer recovery writer has won."""
-    store, record, _, _ = prepared
+    store, record, args, _ = prepared
+    if "legacy_payload" in args:
+        session.upload_status, session.uploaded_trace_id = (
+            "uploaded",
+            record["trace_id"],
+        )
+        session.upload_error = None
+        return
     result = dict(
         record,
         revision=record["revision"] + 1,
@@ -245,7 +314,13 @@ def _failure(session, exc: Exception, prepared=None) -> None:
     code = getattr(exc, "code", None)
     if not isinstance(code, str):
         code = None
+    from ._trace_check import _TraceQualityError
+
+    quality_failure = isinstance(exc, _TraceQualityError)
     safe = code if code in _ERRORS and code is not None else "upload_failed"
+    if quality_failure and prepared is None:
+        safe = code
+        session.upload_findings = [dict(finding) for finding in exc.details["findings"]]
     if code in {"unauthorized", "auth_invalid", "forbidden"}:
         safe = "upload_auth_required"
     state = "unknown" if prepared is not None else "blocked"
@@ -255,7 +330,7 @@ def _failure(session, exc: Exception, prepared=None) -> None:
         state = "failed"
     session.upload_status = state
     session.upload_error = safe
-    if prepared is not None:
+    if prepared is not None and "legacy_payload" not in prepared[2]:
         store, record, _, _ = prepared
         with suppress(KumaError):
             store.save(
@@ -265,7 +340,11 @@ def _failure(session, exc: Exception, prepared=None) -> None:
         # Original prepared identity remains if CAS fails; never overwrite a newer writer.
     with suppress(Exception):
         warnings.warn(
-            "Capture saved locally; automatic upload did not complete. Resume explicitly.",
+            (
+                "Capture saved locally; upload blocked. " + str(exc)
+                if quality_failure and prepared is None
+                else "Capture saved locally; automatic upload did not complete. Resume explicitly."
+            ),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -330,7 +409,9 @@ def upload_capture(
         repo_path: Original local workspace path, default current directory.
         storage_path: Original external capture parent or None for the default store.
     Returns:
-        Safe upload_status, upload_error and uploaded_trace_id; failures retain local data.
+        Safe upload_status, upload_error and uploaded_trace_id; local quality
+        rejections also include upload_findings (fixed code/location/fix).
+        Failures retain local data.
     Raises:
         KumaError: Invalid or unreadable capture before dispatch. Missing new raw
             consent returns a blocked result; use login --new, never a local toggle.
@@ -354,6 +435,7 @@ def upload_capture(
         persistence_status="saved",
         upload_status="disabled",
         upload_error=None,
+        upload_findings=[],
         uploaded_trace_id=None,
     )
     upload_sync(session)
@@ -361,4 +443,9 @@ def upload_capture(
         "upload_status": session.upload_status,
         "upload_error": session.upload_error,
         "uploaded_trace_id": session.uploaded_trace_id,
+        **(
+            {"upload_findings": session.upload_findings}
+            if session.upload_findings
+            else {}
+        ),
     }

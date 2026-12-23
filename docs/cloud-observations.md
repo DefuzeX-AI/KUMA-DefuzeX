@@ -34,7 +34,7 @@ request without automatic retry/pagination. Returns are detached plain mappings.
 
 | Method | Arguments | Return |
 | --- | --- | --- |
-| `upload_observation(observation)` | Required closed `capture.export()` mapping, finite JSON, at most 5 MiB canonical bytes. | Hash/ID/byte-bound `kuma.observation_receipt.v1`. |
+| `upload_observation(observation)` | Required closed observation export, finite JSON, at most 5 MiB canonical bytes, passing local `check-trace` recorded-evidence checks. | Hash/ID/byte-bound `kuma.observation_receipt.v1`. |
 | `list_observations(limit=20, cursor=None)` | Keyword-only strict integer 1-100; optional prior `next_cursor` opaque ID. | Metadata-only `kuma.observation_list.v1`: `items`, nullable `next_cursor`. |
 | `get_observation(observation_id)` | Required `obs_` plus 32 lowercase hex characters. | `kuma.observation_detail.v1`: receipt and full sanitized observation. |
 | `delete_observation(observation_id)` | Same required opaque ID; explicit destructive operation. | `kuma.observation_deleted.v1`: ID and `deleted: true`, even when absent. |

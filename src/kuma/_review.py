@@ -121,7 +121,7 @@ def _capture_source(workspace: Any, source: str, options: dict) -> tuple[str, st
     The old helper key returned by _review_inputs is intentionally unused; the
     facade shares its key with direct trace review only after the actual upload ID.
     """
-    from .capture import _review_inputs
+    from .capture import _require_capture_review_migration, _review_inputs
     from .capture_store import load_capture, preflight_capture_write
 
     document, directory = load_capture(
@@ -130,6 +130,7 @@ def _capture_source(workspace: Any, source: str, options: dict) -> tuple[str, st
         storage_path=options["storage_path"],
         redact_sensitive=options["redact_sensitive"],
     )
+    _require_capture_review_migration(document, directory)
     submission, _ = _review_inputs(
         document,
         options["requirements"],

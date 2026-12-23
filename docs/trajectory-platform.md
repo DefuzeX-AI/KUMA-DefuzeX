@@ -406,7 +406,7 @@ is added to the SDK.
 | Method | Inputs and result |
 | --- | --- |
 | `save_requirements(requirements)` | Validated complete profile; returns `{id, kind, content_sha256, summary}`. |
-| `upload(submission, agent_version=None, case_id=None, tags=None)` | Prepared submission; optional nonblank version ≤80, case ID ≤128 and ≤32 tags of 1–120 characters. Returns a trace receipt. A case ID explicitly identifies the same task across versions. |
+| `upload(submission, agent_version=None, case_id=None, tags=None)` | Complete prepared submission with passing local recorded-evidence checks; optional nonblank version ≤80, case ID ≤128 and ≤32 tags of 1–120 characters. Returns a trace receipt. A case ID explicitly identifies the same task across versions. |
 | `export(kind, identity)` | One of requirements/traces/reviews/datasets/experiments/feedback and an owned ID. Returns hash-verified JSON bytes ≤6 MiB, preserving original numeric values. Caller owns saving. |
 | `request(action, data, idempotency_key=None)` | Explicit action below and finite action data. Returns the detached result. Review keys are mandatory; other calls use a fresh transport request ID if omitted. No automatic pagination. |
 
@@ -706,7 +706,11 @@ requirements["success_criteria"] = [{
     "evidence_expected": ["Inspection result"],
 }]
 bundle = prepare_review(requirements["objective"], [
-    {"event": "tool_result", "tool": "inspect", "ok": True, "result": {"width": 8}},
+    {"event": "user_message", "message": "Inspect the object dimensions."},
+    {"event": "tool_call", "tool": "inspect", "tool_call_id": "c1", "arguments": {}},
+    {"event": "tool_result", "tool": "inspect", "tool_call_id": "c1", "ok": True, "result": {"width": 8}},
+    {"event": "agent_message", "message": "The recorded width is eight."},
+    {"event": "turn_finished", "terminal_state": "COMPLETED"},
 ], tools=None)
 submission = prepare_submission(bundle, requirements)
 

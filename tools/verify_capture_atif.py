@@ -13,6 +13,121 @@ from kuma.trajectory_atif import prepare_atif
 
 
 class CaptureAtifConformance(unittest.TestCase):
+    def test_tool_only_and_mixed_model_outputs_are_not_serialized_messages(self):
+        from kuma._trace_admission import partition_source
+        from kuma._trace_check import _analyze, prepare_capture_upload
+        from kuma.trajectory_client import TrajectoryClient
+
+        fixture = json.loads(
+            (Path(__file__).parent / "fixtures/trajectory/capture.v1.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        call = {
+            "type": "tool_call",
+            "id": "call-7",
+            "name": "quote",
+            "arguments": {"product": "Maple"},
+        }
+        text = {"type": "text", "content": "Checking."}
+        cases = (
+            ([{"role": "assistant", "parts": [call]}], ""),
+            (
+                [{"role": "assistant", "parts": [text, call, text]}],
+                "Checking.Checking.",
+            ),
+            (
+                [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call-7",
+                                "type": "function",
+                                "function": {
+                                    "name": "quote",
+                                    "arguments": '{"product":"Maple"}',
+                                },
+                            }
+                        ],
+                    }
+                ],
+                "",
+            ),
+        )
+        for body, expected in cases:
+            with self.subTest(expected=expected):
+                source = copy.deepcopy(fixture)
+                first = source["observation"]["spans"][0]
+                result = copy.deepcopy(first)
+                final = copy.deepcopy(first)
+                for number, span in enumerate((first, result, final), 1):
+                    span.update(
+                        span_id=f"{number:016x}",
+                        parent_span_id=None,
+                        start_time_unix_nano=number * 100,
+                        end_time_unix_nano=number * 100 + 1,
+                        duration_nano=1,
+                    )
+                first["model_content"]["output"] = {"status": "present", "value": body}
+                result.pop("model_content")
+                result.pop("operation_source", None)
+                result.update(
+                    status="ok",
+                    attributes={
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": "quote",
+                        "gen_ai.tool.call.id": "call-7",
+                        "gen_ai.tool.call.arguments": {"product": "Maple"},
+                        "gen_ai.tool.call.result": "USD 12",
+                    },
+                    tool_content_status={"arguments": "present", "result": "present"},
+                )
+                final["model_content"]["output"] = {
+                    "status": "present",
+                    "value": '{"price":12}',
+                }
+                source["observation"]["spans"] = [first, result, final]
+                source["observation"]["capture_summary"].update(
+                    observed_spans=3, retained_spans=3
+                )
+                original = copy.deepcopy(source)
+                atif = capture_to_atif(source, redact_sensitive=True)
+                step = atif["steps"][1]
+                self.assertEqual(step["message"], expected)
+                self.assertEqual(len(step["tool_calls"]), 1)
+                self.assertEqual(len(step["observation"]["results"]), 1)
+                self.assertEqual(
+                    step["observation"]["results"][0]["source_call_id"],
+                    step["tool_calls"][0]["tool_call_id"],
+                )
+                self.assertEqual(step["extra"]["kuma"]["source_span"], first)
+                self.assertEqual(
+                    step["observation"]["results"][0]["extra"]["kuma"]["source_span"],
+                    result,
+                )
+                self.assertEqual(atif["steps"][-1]["message"], '{"price":12}')
+                self.assertEqual(_analyze(source)["exit_code"], 0)
+                prepared = prepare_capture_upload(source)
+                self.assertEqual(partition_source(prepared["bundle"]["events"]), atif)
+                client = TrajectoryClient.__new__(TrajectoryClient)
+                with patch.object(client, "_backend", create=True) as backend:
+
+                    class Sent(Exception):
+                        pass
+
+                    backend.json.side_effect = Sent
+                    with self.assertRaises(Sent):
+                        client.upload(prepared)
+                    backend.reset_mock()
+                    duplicate = copy.deepcopy(atif)
+                    duplicate["steps"][1]["message"] = json.dumps(body)
+                    with self.assertRaises(ValidationError):
+                        client.upload_atif(duplicate, source["requirements"])
+                    backend.json.assert_not_called()
+                self.assertEqual(source, original)
+
     def setUp(self):
         self.source = json.loads(
             (

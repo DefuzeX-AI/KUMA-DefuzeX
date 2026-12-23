@@ -44,7 +44,7 @@ def _partition_nodes(events):
     return nodes
 
 
-def partition_source(events):
+def partition_source(events, *, redact_sensitive=None):
     """Recover a complete recorded ATIF partition only after exact formal round-trip.
 
     This is not an alternate ATIF validator. Missing records, changed coordinates
@@ -64,7 +64,7 @@ def partition_source(events):
             raise ValueError
         children.append(node)
     source = nodes[""]
-    mode = capture_atif_policy(source, None)
+    mode = capture_atif_policy(source, redact_sensitive)
     _same(events, atif_events(source, redact_sensitive=mode))
     return source
 
@@ -90,7 +90,7 @@ def _same(original, admitted):
         raise ValidationError("Local admission would change supplied content")
 
 
-def admit(value):
+def admit(value, *, redact_sensitive=None):
     """Reuse actual SDK admission and return its checked scope plus untouched quality input.
 
     Bare arrays lack an actual task and cannot be prepared. Simple task/events
@@ -102,12 +102,14 @@ def admit(value):
     """
     schema = value.get("schema_version") if isinstance(value, dict) else None
     if schema == "kuma.capture.v1":
-        mode = _step("capture_validation", local_capture_policy, value, None)
+        mode = _step(
+            "capture_validation", local_capture_policy, value, redact_sensitive
+        )
         _step(
             "capture_validation",
             _same,
             value,
-            _step("capture_validation", validate_capture, value),
+            _step("capture_validation", validate_capture, value, redact_sensitive=mode),
         )
         submission = _step(
             "prepare_observation",
@@ -151,7 +153,7 @@ def admit(value):
             "capture_default_preflight" if mode else "capture_raw_local_only",
         )
     if isinstance(schema, str) and schema.startswith("ATIF-v"):
-        mode = _step("atif_events", capture_atif_policy, value, None)
+        mode = _step("atif_events", capture_atif_policy, value, redact_sensitive)
         # The same source admission used by prepare_atif, without inventing task text.
         events = _step("atif_events", atif_events, value, redact_sensitive=False)
         if mode:
@@ -163,30 +165,52 @@ def admit(value):
             )
         return "atif", value, "", "atif_source_only" if mode else "atif_raw_source_only"
     if schema == "kuma.trajectory_submission.v1":
-        data = _step("upload", _upload_data, value)
+        mode = True if redact_sensitive is None else redact_sensitive
+        data = _step("upload", _upload_data, value, redact_sensitive=mode)
         _step("upload", _same, value, data["submission"])
         _step(
             "request",
             _same,
             data,
-            _step("request", _request_data, "traces.import", data),
+            _step(
+                "request", _request_data, "traces.import", data, redact_sensitive=mode
+            ),
         )
         return (
             "events",
             value["bundle"],
             "/bundle/events",
-            "default_submission_preflight",
+            "default_submission_preflight" if mode else "raw_submission_preflight",
         )
+    if schema == "kuma.observation.v1":
+        from . import observation_contract
+
+        body = _step(
+            "observation",
+            observation_contract.checked,
+            observation_contract.export,
+            value,
+        )
+        _step("observation", _same, value, body)
+        return "observation", body, "", "cloud_observation_preflight"
     if schema == "kuma.trajectory_review_bundle.v1":
         import json
 
+        mode = True if redact_sensitive is None else redact_sensitive
         _step(
             "encode_review",
             _same,
             value,
-            json.loads(_step("encode_review", encode_review, value)),
+            json.loads(
+                _step("encode_review", encode_review, value, redact_sensitive=mode)
+            ),
         )
-        return "events", value, "/events", "default_bundle_encoding"
+        return (
+            "events",
+            value,
+            "/events",
+            "default_bundle_encoding" if mode else "raw_bundle_encoding",
+        )
     if (
         schema is None
         and isinstance(value, dict)
@@ -195,7 +219,15 @@ def admit(value):
     ):
         if set(value) - {"task", "events", "sample", "tools", "limitations"}:
             raise AdmissionError("prepare_review")
-        prepared = _step("prepare_review", prepare_review, **value)
+        mode = True if redact_sensitive is None else redact_sensitive
+        prepared = _step(
+            "prepare_review", prepare_review, **value, redact_sensitive=mode
+        )
         _step("prepare_review", _same, value, {key: prepared[key] for key in value})
-        return "events", value, "/events", "default_native_preparation"
+        return (
+            "events",
+            value,
+            "/events",
+            "default_native_preparation" if mode else "raw_native_preparation",
+        )
     raise ValidationError("Source lacks a supported local admission context")
