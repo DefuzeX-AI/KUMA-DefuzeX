@@ -341,7 +341,8 @@ class KumaClient:
         Returns:
             Detached closed receipt binding the exact observation ID/hash/bytes.
         Raises:
-            ValidationError: Invalid/sensitive/oversize input, before any HTTP.
+            ValidationError: Invalid/sensitive/oversize or incomplete recorded evidence,
+                before authentication or HTTP. Local checker findings are content-free.
             ProviderError: Malformed or mismatched server receipt.
             KumaError: Auth, sdk:observe scope, conflict, capacity or HTTP failure.
         Preconditions:
@@ -356,6 +357,9 @@ class KumaClient:
             Upload is opt-in. No tenant/user selectors or credentials in the body;
             other authorized keys of the same user can read retained content.
         """
+        from ._trace_check import require_upload_quality
+
+        observation = require_upload_quality(observation)
         body = _observation.checked(_observation.export, observation)
         response = self._observation_request("POST", "/sdk/observations/", body)
         return _observation.checked(

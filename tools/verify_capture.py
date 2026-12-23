@@ -68,6 +68,38 @@ def workspace_tree():
         yield root, repo, store
 
 
+def standard_capture(repo, store):
+    """Record a complete offline synthetic dispatch and explicit model boundary."""
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from kuma import tool
+
+    @tool
+    def add(a, b):
+        """Return the actual local result."""
+        return a + b
+
+    provider = TracerProvider(shutdown_on_exit=False)
+    try:
+        with capture(
+            "Add 2 and 3.",
+            tracer_provider=provider,
+            repo_path=repo,
+            storage_path=store,
+            auto_upload=False,
+        ) as recording:
+            total = add(2, 3)
+            with provider.get_tracer("offline.standard").start_as_current_span(
+                "synthetic model"
+            ) as span:
+                span.set_attribute("gen_ai.operation.name", "chat")
+                span.set_attribute("input.value", "Report the recorded sum.")
+                span.set_attribute("output.value", f"The sum is {total}.")
+        return recording.capture_id, recording.export()
+    finally:
+        provider.shutdown()
+
+
 @contextmanager
 def judge_boundary(requirements, *, uncertain=False, stopped=False):
     """Run actual HTTP with recorded synthetic v4 payload; no semantic scoring claim.
@@ -387,7 +419,24 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
         self,
     ):
         with workspace_tree() as (root, repo, store):
-            identifier, document = self.run_demo("langgraph", repo, store)
+            # The original framework recording remains a quality-negative
+            # control when it lacks a tool call ID or a standard text projection.
+            original_id, original = self.run_demo("langgraph", repo, store)
+            from kuma._trace_check import _analyze
+
+            self.assertNotEqual(_analyze(original)["exit_code"], 0)
+            with (
+                patch.object(CAPTURE_MODULE, "KumaClient") as factory,
+                self.assertRaises(ValidationError),
+            ):
+                judge_capture(
+                    original_id,
+                    repo_path=repo,
+                    storage_path=store,
+                    redact_sensitive=False,
+                )
+            factory.assert_not_called()
+            identifier, document = standard_capture(repo, store)
             exported = cli(
                 "export",
                 identifier,
@@ -433,13 +482,15 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
                 self.assertTrue(all(item["authenticated"] for item in requests))
                 submitted = requests[0]["body"]["data"]["submission"]
                 self.assertEqual(submitted["requirements"]["objective"], "Add 2 and 3.")
+                from kuma._trace_admission import partition_source
+
+                source = partition_source(
+                    submitted["bundle"]["events"], redact_sensitive=False
+                )
                 tool = next(
-                    event["span"]
-                    for event in submitted["bundle"]["events"]
-                    if event.get("span", {})
-                    .get("attributes", {})
-                    .get("gen_ai.operation.name")
-                    == "execute_tool"
+                    result["extra"]["kuma"]["source_span"]
+                    for step in source["steps"]
+                    for result in step.get("observation", {}).get("results", [])
                 )
                 self.assertEqual(tool["attributes"]["gen_ai.tool.call.result"], 5)
                 before = len(requests)

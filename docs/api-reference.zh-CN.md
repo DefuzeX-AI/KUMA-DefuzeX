@@ -678,8 +678,8 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `document` | Mapping[str, Any] | Required | Finalized session.export() object or decoded saved capture JSON; never a filename. Original data remains unchanged. |
-| `agent_name` | str | Required | Caller-declared nonblank Agent name, at most 200 characters; explicitly labeled as a declaration, not observed identity. |
-| `agent_version` | str | Required | Caller-declared nonblank Agent version, at most 200 characters; never inferred from a model name. |
+| `agent_name` | str \| None | `None` | Caller-declared nonblank Agent name, up to 200 characters. If both identity fields are omitted, a marked KUMA capture recorder is used. |
+| `agent_version` | str \| None | `None` | Caller-declared version, up to 200 characters. Omit both fields for the recorded SDK version; never infer Agent identity. |
 | `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:capture_to_atif:end -->
@@ -1091,7 +1091,7 @@ Explicitly import a prepared submission with declared version/case/tags; never e
 
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
-| `submission` | Mapping[str, Any] | Required | v1 prepare_submission/prepare_observation output, revalidated before HTTP. |
+| `submission` | Mapping[str, Any] | Required | Complete v1 prepare_submission output; capture-derived imports must carry validated ATIF rather than span-only prepare_observation output. |
 | `agent_version` | str \| None | `None` | Optional caller build/model label up to 80 characters, not verified identity. |
 | `case_id` | str \| None | `None` | Optional stable caller test-case ID up to 128 characters; required for version matching. |
 | `tags` | list[str] \| None | `None` | Optional list of up to 32 labels of 1..120 characters, default empty. |
@@ -1618,7 +1618,8 @@ Already dispatched requests cannot be recalled.
 | `storage_path` | str \| os.PathLike \| None | `None` | Original external capture parent, or default managed store. |
 <!-- api-parameters:upload_capture:end -->
 
-Returns safe upload_status/error/uploaded_trace_id. Raises KumaError for unreadable,
+Returns safe upload_status/error/uploaded_trace_id and upload_findings on local
+quality rejection. Raises KumaError for unreadable,
 invalid or raw capture before dispatch. Reads the exact saved capture, checks original
 identity/origin/hash and attempts at most one same-key import, never Judge or a new paid key.
 Changed bindings conflict. Raw captures cannot use this automatic-upload recovery API.

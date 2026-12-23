@@ -98,6 +98,18 @@ check or server contact. A valid local artifact may still be rejected remotely.
 
 ### Recorded evidence and native messages
 
+New capture-derived workspace imports send standard ATIF only. The SDK checks
+the original capture and the converted ATIF submission before any new upload.
+No supplied Agent identity is guessed: omit both identity fields to use marked
+KUMA recorder metadata or declare both explicitly. `prepare_observation` remains
+available for local span inspection, but a span-only submission is not uploadable.
+If an older capture may already have a paid review, recover its known trace ID or
+operation UUID. To deliberately upload new evidence, explicitly convert with
+`capture_to_atif`, then use `upload_atif` before requesting a new review.
+Historical confirmed auto-upload receipts use read-only recovery. Unknown old
+receipts are not automatically reimported. The independent observation store is
+not an ATIF trajectory import.
+
 Formal admission does not prove that conversation text or missing evidence can be
 displayed. `evidence_scope` distinguishes `native_tool_execution`,
 `native_messages_and_tools`, `atif_conversation_and_tools` and
@@ -122,10 +134,19 @@ native = {"task": "Actual recorded request", "events": [
 The example declares a synthetic conversation only. Keep actual tools between
 its real input and reply when they ran, with arguments and result call IDs.
 Every unrecognized event gets `events_uninterpreted` at its numeric location,
-even alongside valid tools. Generic upload may still accept that event; this
-finding says its content cannot be verified by the checker. Preserve the source
+even alongside valid tools. Since 0.11.8, the SDK blocks a new upload whenever
+this checker reports invalid input or an evidence gap. Preserve the source
 and map recorded fields explicitly. Do not blame missing collection or a service
-failure without evidence.
+failure without evidence. Run `kuma check-trace FILE --json` again after fixing
+collection. For explicitly raw submission mode, add `--no-redact-sensitive`
+to check the same privacy selection locally. This flag grants no upload consent.
+Python upload failures expose fixed code, location and repair advice in
+`ValidationError.details["findings"]`. Automatic and explicit saved-capture
+upload preserve local data and report `upload_findings` when blocked, even
+when warnings are disabled. Existing trace ID reads/reviews do not re-upload.
+Explicitly blocked spans remain excluded; other missing required retained content
+still fails. Prepared observation projections use the same recorded summary and span
+validators. Omitted original observation fields are not reconstructed.
 
 Known message fields with invalid roles or text get `message_role_invalid` or
 `message_content_invalid`. Missing user turns get `task_missing`. A completed
@@ -202,7 +223,7 @@ is absent, explain what must be recorded next time instead of fabricating it.
 
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.7`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.8`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
 
 
 ```python
@@ -212,6 +233,8 @@ from kuma.trajectory_requirements import requirements_template
 
 
 def adapt(row):
+    if row["kind"] in ("user_message", "agent_message"):
+        return {"event": row["kind"], "message": row["text"]}
     ids = {"tool_call_id": row["id"]} if "id" in row else {}
     if row["kind"] == "request":
         return tool_call(row["name"], row["params"], **ids)
@@ -236,9 +259,11 @@ def adapt(row):
 
 
 rows = [
+    {"kind": "user_message", "text": "Measure item A."},
     {"kind": "request", "id": "c1", "name": "measure", "params": {"item": "A"}},
     {"kind": "response", "id": "c1", "name": "measure", "success": True,
      "params": {"item": "A"}, "body": {"item": "A", "width_mm": 80}},
+    {"kind": "agent_message", "text": "Item A is 80 mm wide."},
     {"kind": "end", "state": "COMPLETED"},
 ]
 
@@ -261,7 +286,7 @@ print("events", len(saved),
       "failures", sum(e.get("ok") is False for e in outputs))
 ```
 
-Expect `events 3 results 1 excerpts 0 failures 0`. This checks the mapping. For your task, replace `rows`, `adapt`, the objective and success criteria. Never copy the sample measurement into a real run.
+Expect `events 5 results 1 excerpts 0 failures 0`. This checks the mapping. For your task, replace `rows`, `adapt`, the objective and success criteria. Never copy the sample measurement into a real run.
 
 ## 2. Map only observed facts
 

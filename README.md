@@ -51,10 +51,15 @@ Minor upgrade reminders never install automatically; existing APIs and keys rema
 compatible. See [Releases](docs/releases.md) for 0.11.2 (tool inputs, async outcomes and parent links), 0.11.1 (`@kuma.tool` and optional
 `tool_result` arguments) and earlier notes.
 
+0.11.8 blocks new SDK trace imports when the same local `check-trace` detects
+invalid input or recording gaps. Capture imports use standard ATIF. Correct the
+original recording and check again before upload or review.
+[Integration guide](docs/custom-agent.md).
+
 0.11.7 checks every native event and reports missing or unverified conversation
 evidence even when tool records are valid. See the
 [explicit native message contract](docs/custom-agent.md#recorded-evidence-and-native-messages).
-Local admission and recorded-evidence scope are separate; no upload rules change.
+Local formal admission and recorded-evidence scope remain separate.
 
 0.11.6 makes `kuma check-trace FILE --json` reuse the SDK's formal local
 preparation and upload preflight. It preserves supplied metadata and reports

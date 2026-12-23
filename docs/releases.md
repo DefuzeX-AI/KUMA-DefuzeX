@@ -6,6 +6,26 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.8 release notes
+
+- All new SDK capture-derived trajectory imports use standard ATIF; span-only
+  capture submissions remain local. Both original and converted content must
+  pass local checks. Standalone actual tool dispatches retain their recorded
+  identities and arguments/results, without inventing a model proposal. Capture
+  order breaks equal-time ties. Omitted Agent identity uses marked recorder metadata.
+- Confirmed historical auto-upload receipts can be read without reimport. Unknown
+  historical receipts do not start another import; historical capture review
+  recovery uses known trace IDs or operation UUIDs, not an implicit paid retry.
+
+- Every new SDK trajectory import and cloud observation upload now requires the
+  same local recorded-evidence checks as `kuma check-trace`. Invalid or
+  incomplete capture, native or ATIF input stops before authentication/transport.
+- Prepared capture projections are checked without reconstructing missing source
+  metadata. Explicit raw mode is locally checkable with `--no-redact-sensitive`.
+  Fixes report content-free codes and coordinates; saved captures are retained.
+- Existing trace reads and review-by-ID behavior, consent, privacy policy and
+  fees are unchanged. Optional patch update; no remote availability guarantee.
+
 ## 0.11.7 release notes
 
 - The offline integration checker reports every unrecognized native event at

@@ -95,15 +95,29 @@ def closed(value: Any, fields: set[str]) -> dict[str, Any]:
     return value
 
 
-def metadata(value: Mapping[str, Any]) -> None:
-    """Validate execution/capture metadata without interpreting it as evaluation."""
+def recorded_metadata(value: Mapping[str, Any]) -> None:
+    """Validate the execution/capture fields also retained by trajectory preparation."""
     _require(value["execution_status"] in {"completed", "failed", "aborted", "unknown"})
     _require(value["capture_status"] in {"complete", "partial", "failed"})
     duration = value["duration_ms"]
     _require(
         duration is None or (type(duration) is int and 0 <= duration <= 86_400_000)
     )
+
+
+def metadata(value: Mapping[str, Any]) -> None:
+    """Validate complete observation metadata without interpreting it as evaluation."""
+    recorded_metadata(value)
     _require(type(value["sdk_version"]) is str and 1 <= len(value["sdk_version"]) <= 32)
+
+
+def recorded_reasons(reasons: Any) -> None:
+    """Check the canonical capture reason vocabulary and uniqueness."""
+    _require(isinstance(reasons, list) and len(reasons) <= 64)
+    _require(
+        all(type(reason) is str and reason in _CAPTURE_REASONS for reason in reasons)
+    )
+    _require(len(set(reasons)) == len(reasons))
 
 
 def export(value: Any, *, _redact_sensitive: bool = True) -> dict[str, Any]:
@@ -133,11 +147,7 @@ def export(value: Any, *, _redact_sensitive: bool = True) -> dict[str, Any]:
     _require(type(value["truncated"]) is bool)
     _require(type(value["dropped_count"]) is int and value["dropped_count"] >= 0)
     reasons, spans = value["reasons"], value["spans"]
-    _require(isinstance(reasons, list) and len(reasons) <= 64)
-    _require(
-        all(type(reason) is str and reason in _CAPTURE_REASONS for reason in reasons)
-    )
-    _require(len(set(reasons)) == len(reasons))
+    recorded_reasons(reasons)
     _require(isinstance(spans, list) and len(spans) <= 10_000)
     identities = set()
     for span in spans:

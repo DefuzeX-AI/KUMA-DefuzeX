@@ -273,13 +273,60 @@ class CheckTraceTests(unittest.TestCase):
             except ValidationError:
                 accepted = False
             report = _analyze(value)
-            self.assertEqual(report["exit_code"] != 2, accepted)
+            self.assertEqual(report["exit_code"] == 0, accepted)
             request_rejections += any(
                 f["code"] == "request_rejected" for f in report["findings"]
             )
             self.assertEqual(value, original)
             self.assertNotIn("synthetic-private-value", json.dumps(report))
         self.assertGreater(request_rejections, 0)
+
+    def test_every_upload_requires_full_admitted_submission_and_quality(self):
+        from kuma.errors import ValidationError
+        from kuma.trajectory_client import TrajectoryClient
+
+        template = submission()
+        good = prepare_submission(
+            prepare_review(**conversation()), template["requirements"]
+        )
+        client = TrajectoryClient.__new__(TrajectoryClient)
+        with patch.object(client, "_backend", create=True) as transport:
+
+            class ReachedTransport(Exception):
+                pass
+
+            transport.json.side_effect = ReachedTransport
+            for value in (good["bundle"], conversation(), submission()):
+                before = copy.deepcopy(value)
+                with self.assertRaises(ValidationError) as caught:
+                    client.request("traces.import", {"submission": value})
+                self.assertIn(
+                    caught.exception.code, {"upload_rejected", "reply_unverified"}
+                )
+                self.assertEqual(value, before)
+                transport.json.assert_not_called()
+            for value in (good,):
+                with self.assertRaises(ReachedTransport):
+                    client.upload(value)
+                self.assertEqual(
+                    transport.json.call_args.args[2]["data"]["submission"], value
+                )
+            transport.reset_mock()
+            bad = copy.deepcopy(good)
+            bad["bundle"]["events"][1].pop("arguments")
+            report = _analyze(bad)
+            for send in (
+                lambda: client.upload(bad),
+                lambda: client.request("traces.import", {"submission": bad}),
+            ):
+                with self.assertRaises(ValidationError) as caught:
+                    send()
+                self.assertEqual(caught.exception.code, report["findings"][0]["code"])
+                self.assertIn(report["findings"][0]["location"], str(caught.exception))
+                transport.json.assert_not_called()
+            with self.assertRaises(ValidationError):
+                client.upload(good, run_name="")
+            transport.json.assert_not_called()
 
     def test_closed_stage_diagnostics_and_preservation(self):
         from kuma._trace_admission import AdmissionError
@@ -345,7 +392,7 @@ class CheckTraceTests(unittest.TestCase):
         source["steps"][-1]["message"] = ""
         report = _analyze(prepare_atif("Actual task", source))
         self.assertEqual(report["exit_code"], 1)
-        self.assertIn("/events", {f["location"] for f in report["findings"]})
+        self.assertIn("/events/1/record", {f["location"] for f in report["findings"]})
         with self.assertRaises(ValidationError):
             admit({"schema_version": "future"})
         source = atif()
@@ -396,7 +443,9 @@ class CheckTraceTests(unittest.TestCase):
                 }
             original = copy.deepcopy(value)
             report = _analyze(value)
-            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["exit_code"], 1 if raw else 0)
+            if raw:
+                self.assertIn("capture_projection_invalid", self.codes(value))
             self.assertEqual(
                 report["admission_scope"],
                 "atif_raw_source_only" if raw else "atif_source_only",
@@ -506,6 +555,30 @@ class CheckTraceTests(unittest.TestCase):
             {"source_call_id": "c", "content": 0, "extra": {"ok": True}}
         ]
         self.assertEqual(_analyze(value)["exit_code"], 0)
+
+    def test_atif_latest_user_needs_actual_reply(self):
+        first, reply = atif()["steps"]
+        user = {"step_id": 3, "source": "user", "message": "Actual follow-up"}
+        blank = {"step_id": 4, "source": "agent", "message": " "}
+        follow = {"step_id": 4, "source": "agent", "message": "Observed reply"}
+        for records, index in (
+            ([first, reply, user], 2),
+            ([reply, user], 1),
+            ([first, reply, user, blank], 2),
+        ):
+            value = atif()
+            value["steps"] = records
+            findings = _analyze(value)["findings"]
+            self.assertIn(
+                ("reply_unverified", f"/steps/{index}"),
+                {(f["code"], f["location"]) for f in findings},
+            )
+        for records in ([first, user, follow], [first, reply, user, follow]):
+            value = atif()
+            value["steps"] = records
+            self.assertEqual(_analyze(value)["exit_code"], 0)
+        value["steps"] = [{**first, "message": " "}, reply]
+        self.assertIn("task_missing", self.codes(value))
 
     def test_no_values_or_arbitrary_fields_in_findings(self):
         secret = "synthetic-secret-value"
@@ -649,6 +722,99 @@ class CheckTraceTests(unittest.TestCase):
             )
             self.assertNotIn("synthetic-private-error", output)
 
+            from kuma._capture_upload import upload_capture
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    patch(
+                        "kuma._capture_upload._consent",
+                        side_effect=AssertionError("No auth"),
+                    )
+                )
+                with patch("warnings.warn"):
+                    blocked = upload_capture(
+                        recording.capture_id,
+                        repo_path=Path(repo).resolve(),
+                        storage_path=Path(storage).resolve(),
+                    )
+                self.assertEqual(blocked["upload_status"], "blocked")
+                self.assertEqual(
+                    blocked["upload_findings"][0]["code"], "reply_unverified"
+                )
+
+            with (
+                self.assertRaises(ValueError),
+                capture(
+                    "Record an actual synthetic failed execution.",
+                    repo_path=Path(repo).resolve(),
+                    storage_path=Path(storage).resolve(),
+                    auto_upload=False,
+                    persist="local",
+                ) as failed,
+            ):
+                fail()
+            captured = failed.export()
+            self.assert_prepared_capture_gate(captured)
+
+    def assert_prepared_capture_gate(self, captured):
+        from kuma.errors import ValidationError
+        from kuma.trajectory_capture import prepare_observation
+        from kuma.trajectory_client import TrajectoryClient
+
+        prepared = prepare_observation(
+            captured["observation"],
+            captured["requirements"],
+            redact_sensitive=False,
+        )
+        self.assertEqual(_analyze(captured)["exit_code"], 0)
+        self.assertIn(
+            "capture_atif_required",
+            {f["code"] for f in _analyze(prepared, redact_sensitive=False)["findings"]},
+        )
+        from kuma._trace_admission import partition_source
+        from kuma._trace_check import prepare_capture_upload
+
+        converted = prepare_capture_upload(captured, redact_sensitive=False)
+        self.assertEqual(_analyze(converted, redact_sensitive=False)["exit_code"], 0)
+        atif_source = partition_source(
+            converted["bundle"]["events"], redact_sensitive=False
+        )
+        self.assertEqual(
+            atif_source["agent"]["extra"]["identity_source"], "capture_recorder"
+        )
+        self.assertEqual(
+            atif_source["steps"][0]["message"],
+            captured["requirements"]["objective"],
+        )
+        client = TrajectoryClient.__new__(TrajectoryClient)
+        with patch.object(client, "_backend", create=True) as transport:
+            with self.assertRaises(ValidationError) as span_only:
+                client.upload(prepared, redact_sensitive=False)
+            self.assertEqual(span_only.exception.code, "capture_atif_required")
+            for key, value in (
+                ("execution_status", "nonsense"),
+                ("capture_status", "nonsense"),
+                ("duration_ms", True),
+                ("observation_id", "obs_" + "a" * 32),
+            ):
+                invalid = copy.deepcopy(prepared)
+                invalid["bundle"]["events"][0][key] = value
+                with self.assertRaises(ValidationError):
+                    client.upload(invalid, redact_sensitive=False)
+                self.assertNotEqual(
+                    _analyze(invalid, redact_sensitive=False)["exit_code"], 0
+                )
+            invalid = copy.deepcopy(prepared)
+            invalid["inventory"]["counts"]["tool"] = True
+            with self.assertRaises(ValidationError):
+                client.request(
+                    "traces.import", {"submission": invalid}, redact_sensitive=False
+                )
+            self.assertNotEqual(
+                _analyze(invalid, redact_sensitive=False)["exit_code"], 0
+            )
+            transport.json.assert_not_called()
+
     def test_unsafe_and_oversized_file(self):
         self.assertEqual(self.invoke("//invalid-network/private.json")[0], 2)
         with tempfile.TemporaryDirectory() as directory:
@@ -748,7 +914,7 @@ class LocalReadTests(unittest.TestCase):
         self.assertEqual(_analyze(value)["exit_code"], 1)
         value = atif()
         value["steps"][-1]["source"] = "user"
-        self.assertIn("reply_missing", CheckTraceTests().codes(value))
+        self.assertIn("reply_unverified", CheckTraceTests().codes(value))
         value["steps"] = [atif()["steps"][-1]]
         self.assertIn("task_missing", CheckTraceTests().codes(value))
         value["steps"][0]["step_id"] = 1

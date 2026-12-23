@@ -130,6 +130,14 @@ def _attach_tool(span: dict, proposals: dict, by_id: dict) -> bool:
         != canonical(proposal["arguments"])
     ):
         return False
+    result = _tool_result(span, identity)
+    step.setdefault("observation", {"results": []})["results"].append(result)
+    return True
+
+
+def _tool_result(span, identity):
+    """Project the actual result and its source span, including a recorded error."""
+    attributes = span["attributes"]
     result = {"source_call_id": identity, "extra": {"kuma": {"source_span": span}}}
     if "gen_ai.tool.call.result" in attributes:
         value = attributes["gen_ai.tool.call.result"]
@@ -137,16 +145,71 @@ def _attach_tool(span: dict, proposals: dict, by_id: dict) -> bool:
         result["extra"]["kuma"]["content_representation"] = (
             "text" if isinstance(value, str) else "canonical_json"
         )
-    step.setdefault("observation", {"results": []})["results"].append(result)
-    return True
+    return result
+
+
+def _dispatch_step(span, proposals):
+    """Represent a standalone actual dispatch without pretending the model proposed it."""
+    attributes = span["attributes"]
+    identity = tool_identity(span)
+    name = attributes.get("gen_ai.tool.name")
+    arguments = attributes.get("gen_ai.tool.call.arguments")
+    if (
+        proposals
+        or not identity
+        or not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(arguments, dict)
+    ):
+        return None
+    return {
+        "source": "agent",
+        "tool_calls": [
+            {"tool_call_id": identity, "function_name": name, "arguments": arguments}
+        ],
+        "observation": {"results": [_tool_result(span, identity)]},
+        "extra": {"kuma": {"tool_call_origin": "recorded_dispatch"}},
+    }
+
+
+def _step_order(step, order):
+    """Order visible recorded spans, not inferred causal or execution relationships."""
+    span = step.get("extra", {}).get("kuma", {}).get("source_span")
+    if span is None:
+        span = step["observation"]["results"][0]["extra"]["kuma"]["source_span"]
+    return span["start_time_unix_nano"], order[_key(span)]
+
+
+def _project_tools(spans, steps, unmapped, proposals, execution_status):
+    """Attach proven results or retain standalone dispatches and unresolved records."""
+    if not steps and execution_status not in {"failed", "aborted"}:
+        raise ValidationError(
+            "Capture has no recorded model output to assemble; original capture is unchanged"
+        )
+    by_id = {_key(span): span for span in spans}
+    independent = False
+    for span in spans:
+        if span["attributes"].get("gen_ai.operation.name") != "execute_tool":
+            continue
+        if _attach_tool(span, proposals, by_id):
+            continue
+        dispatch = _dispatch_step(span, proposals)
+        if dispatch is not None:
+            steps.append(dispatch)
+            independent = True
+        else:
+            unmapped.append(
+                {"reason": "tool_association_unavailable", "source_span": span}
+            )
+    return independent
 
 
 @capture_operation(LOCAL_WARNING)
 def capture_to_atif(
     document: Mapping[str, Any],
     *,
-    agent_name: str,
-    agent_version: str,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
     redact_sensitive: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble a finalized local capture into detached ATIF-v1.8 JSON.
@@ -154,9 +217,11 @@ def capture_to_atif(
     Args:
         document: Required kuma.capture.v1 object from session.export() or
             a decoded saved capture JSON; never a filename or active session. Input is not mutated.
-        agent_name: Required caller-declared Agent name, nonblank, at most 200 characters.
-            It is labeled caller_declaration, not inferred from recorded model names.
-        agent_version: Required caller-declared Agent version, same bounds as agent_name.
+        agent_name: Optional caller-declared Agent name, nonblank, at most 200 characters.
+            If both identity fields are omitted, use marked KUMA recorder identity.
+            Never inferred from recorded model names.
+        agent_version: Optional caller-declared Agent version, same bounds as agent_name.
+            Supply both fields or neither; the recorder uses the recorded SDK version.
         redact_sensitive: None (default) or False retains content under user rules.
             Omission inherits the stored privacy marker; True rejects raw input.
             Local preservation warns; it never grants upload or paid-Judge consent.
@@ -179,7 +244,7 @@ def capture_to_atif(
     Postconditions:
         Source capture remains unchanged. Original span IDs, parent edges, statuses,
         model/tool I/O and capture gaps remain in metadata. Step order is deterministic
-        start-time/trace-ID/span-ID presentation, not cross-branch causality. No session,
+        start-time presentation with original capture order for ties, not cross-branch causality. No session,
         reasoning, token/cost totals, Agent result or missing message is invented.
         Historical role/name-only outputs remain unmapped, even if labeled present.
     Side Effects:
@@ -195,12 +260,16 @@ def capture_to_atif(
     redact_sensitive = local_capture_policy(dict(document), redact_sensitive)
     clean, changed = _clean(dict(document), redact_sensitive)
     source = validate_capture(clean, redact_sensitive=redact_sensitive)
-    agent = _agent(agent_name, agent_version, redact_sensitive)
     observation = source["observation"]
-    spans = sorted(
-        observation["spans"], key=lambda s: (s["start_time_unix_nano"], *_key(s))
-    )
-    by_id = {_key(span): span for span in spans}
+    if agent_name is None and agent_version is None:
+        agent = _agent(
+            "KUMA capture exporter", observation["sdk_version"], redact_sensitive
+        )
+        agent["extra"]["identity_source"] = "capture_recorder"
+    else:
+        agent = _agent(agent_name, agent_version, redact_sensitive)
+    spans = sorted(observation["spans"], key=lambda s: s["start_time_unix_nano"])
+    order = {_key(span): index for index, span in enumerate(spans)}
     steps, unmapped, proposals = [], [], {}
     for span in spans:
         operation = span["attributes"].get("gen_ai.operation.name")
@@ -221,17 +290,15 @@ def capture_to_atif(
                     "source_span": span,
                 }
             )
-    for span in spans:
-        if span["attributes"].get(
-            "gen_ai.operation.name"
-        ) == "execute_tool" and not _attach_tool(span, proposals, by_id):
-            unmapped.append(
-                {"reason": "tool_association_unavailable", "source_span": span}
-            )
+    independent = _project_tools(
+        spans, steps, unmapped, proposals, observation["execution_status"]
+    )
     if not steps:
         raise ValidationError(
             "Capture has no recorded model output to assemble; original capture is unchanged"
         )
+    if independent:
+        steps.sort(key=lambda step: _step_order(step, order))
     digest = hashlib.sha256(canonical(source).encode("utf-8")).hexdigest()
     steps.insert(
         0,
@@ -249,10 +316,15 @@ def capture_to_atif(
     )
     for index, step in enumerate(steps, 1):
         step["step_id"] = index
+    projection = (
+        "task_text_projection_v3"
+        if independent
+        or spans
+        != sorted(spans, key=lambda span: (span["start_time_unix_nano"], *_key(span)))
+        else "task_text_projection_v2"
+    )
     document_id = hashlib.sha256(
-        canonical(
-            ["kuma.capture_atif.v1", "task_text_projection_v2", digest, agent]
-        ).encode()
+        canonical(["kuma.capture_atif.v1", projection, digest, agent]).encode()
     ).hexdigest()
     result = {
         "schema_version": "ATIF-v1.8",

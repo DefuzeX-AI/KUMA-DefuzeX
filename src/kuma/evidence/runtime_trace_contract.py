@@ -295,6 +295,8 @@ def _validate_capture(
     component: Mapping[str, Any],
     trace: Mapping[str, Any],
     identities: set[tuple[str, str]],
+    *,
+    projected: bool = False,
 ) -> None:
     """Check observable loss/status counts and acyclic parent relationships.
 
@@ -327,23 +329,13 @@ def _validate_capture(
             and summary[dropped] == summary[observed] - summary[retained]
         )
     status = component["capture_status"]
-    _require(status in {"complete", "partial", "failed"})
-    degraded = bool(reasons or trace["truncated"] or trace["dropped_count"])
-    _require(status == (("partial" if spans else "failed") if degraded else "complete"))
-    _require(trace["dropped_count"] <= 999_999_999)
-    _require(
-        trace["dropped_count"]
-        >= min(
-            summary["dropped_spans"] + summary["dropped_attributes_events"], 999_999_999
-        )
-    )
+    _validate_capture_status(status, trace, summary, projected=projected)
     _require(summary["topology_complete"] == ("trace_topology_partial" not in reasons))
     _require(
         status != "complete"
         or (
             not reasons
-            and not trace["truncated"]
-            and trace["dropped_count"] == 0
+            and (projected or (not trace["truncated"] and trace["dropped_count"] == 0))
             and summary["dropped_spans"] == 0
             and summary["dropped_attributes_events"] == 0
         )
@@ -387,7 +379,27 @@ def _validate_capture(
                 suffix = "sensitive" if state == "sensitive_content" else state
                 _require(f"trace_tool_content_{suffix}" in reasons)
                 omitted_fields += int(state not in {"not_recorded", "redacted"})
-    _require(omitted_fields <= trace["dropped_count"])
+    if not projected:
+        _require(omitted_fields <= trace["dropped_count"])
+
+
+def _validate_capture_status(status, trace, summary, *, projected):
+    """Validate status and recorded counts; full artifacts also retain total drop flags."""
+    _require(status in {"complete", "partial", "failed"})
+    spans, reasons = trace["spans"], trace["reasons"]
+    if projected:
+        _require(status != "partial" or bool(spans))
+        _require(not reasons or status == ("partial" if spans else "failed"))
+        return
+    degraded = bool(reasons or trace["truncated"] or trace["dropped_count"])
+    _require(status == (("partial" if spans else "failed") if degraded else "complete"))
+    _require(trace["dropped_count"] <= 999_999_999)
+    _require(
+        trace["dropped_count"]
+        >= min(
+            summary["dropped_spans"] + summary["dropped_attributes_events"], 999_999_999
+        )
+    )
 
 
 def _validate_model_losses(span: Mapping[str, Any], reasons: Sequence[str]) -> int:

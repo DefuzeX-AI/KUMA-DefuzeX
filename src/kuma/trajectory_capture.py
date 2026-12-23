@@ -53,6 +53,11 @@ def classify_observation(
     """
     redact_sensitive = local_capture_policy(observation, redact_sensitive)
     safe = local_observation(observation, redact_sensitive=redact_sensitive)
+    return _inventory_from_recorded(safe)
+
+
+def _inventory_from_recorded(safe):
+    """Build the same inventory from already validated spans and capture status."""
     spans = []
     counts: Counter[str] = Counter()
     for item in safe["spans"]:
@@ -222,3 +227,20 @@ def prepare_submission(
     if status != "present":
         raise ValidationError("Submission must be corrected before use")
     return result
+
+
+def _prepare_capture_atif(document, profile, *, redact_sensitive):
+    """Use the native ATIF converter and standard preparation for a complete saved capture."""
+    from .capture_atif import capture_to_atif
+    from .trajectory_atif import prepare_atif
+
+    atif = capture_to_atif(document, redact_sensitive=redact_sensitive)
+    bundle = prepare_atif(
+        profile["objective"],
+        atif,
+        sample=profile["name"],
+        tools=profile["tools"],
+        limitations=profile["limitations"],
+        redact_sensitive=redact_sensitive,
+    )
+    return prepare_submission(bundle, profile, redact_sensitive=redact_sensitive)

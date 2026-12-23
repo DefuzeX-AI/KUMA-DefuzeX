@@ -12,7 +12,7 @@ from kuma.trajectory_requirements import requirements_template
 
 
 def main() -> int:
-    """Prepare three explicit synthetic events; never upload or invoke Judge."""
+    """Prepare explicit synthetic messages and tool events; never upload or invoke Judge."""
     profile = requirements_template()
     profile.update(
         name="Recorded inspection",
@@ -33,6 +33,7 @@ def main() -> int:
         "tool_call_id": "call-1",
     }
     events = [
+        {"event": "user_message", "message": "Inspect the object dimensions."},
         tool_call("inspect", {"object": "building"}, **coordinates),
         tool_result(
             "inspect",
@@ -41,6 +42,7 @@ def main() -> int:
             ok=True,
             **coordinates,
         ),
+        {"event": "agent_message", "message": "The recorded width is eight."},
         turn_finished("COMPLETED", turn_id="turn-1"),
     ]
     bundle = prepare_review(profile["objective"], events, tools=profile["tools"])

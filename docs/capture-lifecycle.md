@@ -239,7 +239,12 @@ bind and persistence/upload status APIs remain usable; no proxy handle replaces 
 The interface names follow Moshiii's PR182; KUMA retains its independently tested
 lifecycle, exclusion and consent implementation rather than the draft implementation.
 
-Use `capture_to_atif` on a finalized capture when another tool needs ATIF JSON.
+The SDK uses `capture_to_atif` on finalized captures before new trajectory
+imports. It also remains available for local export. Omit both identity fields
+for marked recorder metadata or provide both as an explicit caller declaration.
+The existing observation store is separate. Equal start timestamps preserve
+the recorded capture order, not an inferred causal order. Earlier SDKs sorted
+ties by IDs, so original order cannot be recovered from those historical captures.
 Harbor is not a dependency: conversion uses the standard library and existing KUMA
 preparation/privacy checks, retaining Python 3.10+ compatibility. It targets exactly
 ATIF-v1.8; existing imports of ATIF 1.0..1.8 are unchanged.
@@ -262,8 +267,8 @@ For a previously exported capture file, see
 python examples/capture_to_atif.py capture.json --agent-name MyAgent --agent-version 2026.11 > trajectory.json
 ```
 
-The original capture is never changed. Agent name/version are caller declarations,
-not identities inferred from the model. No synthetic session, reasoning, token/cost
+The original capture is never changed. Agent name/version are caller declarations
+or explicitly marked recorder metadata, not inferred Agent identity. No synthetic session, reasoning, token/cost
 totals, completion outcome or tool success is added. `prepare_atif` and explicit
 `KumaClient.trajectory().upload_atif` can consume the result under their existing limits.
 
@@ -276,15 +281,17 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   input/output in step/observation `extra.kuma.source_span`. Unassociated tools,
   containers and models without output remain in root `extra.kuma_capture.unmapped_spans`
   with stable reasons. Capture gaps/status stay in `observation_metadata`.
-- Step order is deterministic start-time then trace/span identity, a presentation
+- Step order is deterministic start-time then recorded capture order, a presentation
   order only. It does not linearize parallel causality or invent subagents.
 - Explicit text stays text. Structured/null/media outputs use labeled canonical-JSON
   text; the original typed body remains in metadata. Media references are not fetched,
   decoded or interpreted. Unsupported body layouts remain intact, but their tool
   proposals may not be projected. Consumers must consult projection reasons and
   original typed source metadata rather than treat every rendered message as prose.
-- Empty captures and captures with no recorded model output fail safely rather than
-  invent an empty step. Historical role/name-only message metadata remains unmapped
+- Empty captures without projectable activity fail safely rather than invent an
+  empty step. Actual standalone tool dispatches retain their call IDs and observed
+  results; they are not model proposals. Completed captures without a real final
+  reply fail the upload gate. Historical role/name-only message metadata remains unmapped
   even if an older capture labeled it present; explicit null/empty content is distinct.
   Four-MiB/depth-32 preparation limits apply to the complete
   projection; extra metadata can make a large capture exceed those limits. No truncation.
@@ -575,7 +582,7 @@ retention. Local export/save/ATIF/prepare inherit the stored marker when omitted
 | --- | --- | --- |
 | `capture`, `observe`, wrapper capture | Omit `redact_sensitive` in new collection examples; None/False retains content subject to mask/block. True raises a migration error. | Capture saves plaintext locally; observe is nonpersistent. Neither grants upload or Judge permission. |
 | Capture-aware local save/export/ATIF/prepare | Omitted flag inherits the stored marker; no second built-in scan or restoration of missing content. | No upload or Judge. |
-| `upload_capture(cap_id)` / `captures upload` | Uses the stored document and stable consent-bound sidecar; returns upload status and trace ID. | Matching acknowledged browser consent is required; raw needs `user_rules_v1`. A manual key alone is insufficient. |
+| `upload_capture(cap_id)` / `captures upload` | Checks the stored document before dispatch; returns upload status, trace ID and safe `upload_findings` if local quality blocks upload. | Matching acknowledged browser consent is required; raw needs `user_rules_v1`. A manual key alone is insufficient. |
 | `workspace.upload(submission)` / remote read or Judge | Strict bool default True; explicit False permits original content for that operation only. | Existing scopes/owner checks apply. Explicit upload is not browser auto-upload consent; Judge is a separate paid request. |
 
 `persist="local"` (or the same environment opt-out) is a hard veto on automatic

@@ -87,6 +87,23 @@ class ModelContentBoundaryTests(unittest.TestCase):
 
 
 class CaptureBoundaryTests(unittest.TestCase):
+    def test_historical_capture_requires_explicit_recovery(self):
+        from kuma._experiment_files import ProgressFile
+
+        source = copy.deepcopy(self.document)
+        for old_version in ("0.11.7", "unknown"):
+            source["observation"]["sdk_version"] = old_version
+            with self.assertRaises(ValidationError):
+                core._require_capture_review_migration(source, self.directory)
+        source["observation"]["sdk_version"] = "0.11.8"
+        core._require_capture_review_migration(source, self.directory)
+        journal = ProgressFile(self.directory / (source["capture_id"] + ".upload.json"))
+        journal.save({"revision": 0}, None)
+        with self.assertRaises(ValidationError):
+            core._require_capture_review_migration(source, self.directory)
+        journal.save({"revision": 1, "trajectory_format": "atif"}, 0)
+        core._require_capture_review_migration(source, self.directory)
+
     def test_retained_protected_serializer_is_not_a_new_collection_mode(self):
         protected = copy.deepcopy(self.document)
         protected.pop("content_privacy")
@@ -114,9 +131,21 @@ class CaptureBoundaryTests(unittest.TestCase):
                 Path(__file__).parent / "fixtures/trajectory/capture_atif_071.json"
             ).read_text(encoding="utf-8")
         )
-        _, key = core._review_inputs(old, None, None, accept_media_omission=False)
+        # Keep the historical missing call-ID record as a negative control.
+        with self.assertRaises(ValidationError) as missing:
+            core._review_inputs(old, None, None, accept_media_omission=False)
+        self.assertEqual(missing.exception.code, "tool_id_missing")
+        # Keep the historical file immutable; use the existing complete synthetic
+        # review fixture as the separate protected key/replay positive control.
+        complete = json.loads(
+            (Path(__file__).parent / "fixtures/trajectory/capture.v1.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        _, key = core._review_inputs(complete, None, None, accept_media_omission=False)
         self.assertEqual(
-            key, core._review_inputs(old, None, None, accept_media_omission=False)[1]
+            key,
+            core._review_inputs(complete, None, None, accept_media_omission=False)[1],
         )
 
     def test_media_mode_rejects_coercion_before_capture_or_transport(self):
@@ -682,9 +711,8 @@ class CaptureBoundaryTests(unittest.TestCase):
             return module
 
         verifier = load("capture_boundary_fixture", root / "tools/verify_capture.py")
-        demo = load("capture_boundary_demo", root / "examples/capture_lifecycle.py")
-        result = demo.run_sample("langchain", str(self.repo), str(self.store))
-        document, _ = load_capture(result["capture_id"], **self.options)
+        identifier, document = verifier.standard_capture(self.repo, self.store)
+        result = {"capture_id": identifier}
         self.options = {**self.options, "redact_sensitive": False}
         from kuma import KumaClient
 

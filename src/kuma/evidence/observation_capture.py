@@ -313,7 +313,7 @@ class ObservationBuffer:
             **({"content_privacy": "raw"} if not self.redact_sensitive else {}),
             "spans": sorted(
                 self.spans,
-                key=lambda s: (s["start_time_unix_nano"], s["trace_id"], s["span_id"]),
+                key=lambda s: s["start_time_unix_nano"],
             ),
             "capture_status": (
                 ("partial" if self.spans else "failed") if degraded else "complete"
