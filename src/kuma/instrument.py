@@ -19,16 +19,16 @@ def instrument(
     """Select process hooks for future capture scopes without starting a capture.
 
     Args:
-        framework: openai, langchain, langgraph or anthropic installs/reuses that
-            integration. Anthropic requires genai and client >=0.51.0,<1 without
-            native tracing. True reads KUMA_CAPTURE_FRAMEWORK; None does so only
+        framework: openai, langchain, langgraph, anthropic, openai_agents or google_adk installs/reuses that
+            integration. Anthropic requires genai and client >=0.51.0,<3.
+            True reads KUMA_CAPTURE_FRAMEWORK; None does so only
             when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future
             KUMA default selection, without uninstalling existing hooks.
         tracer_provider: Optional existing provider for the selected integration.
             Ownership and conflict rules are identical to capture's explicit
             framework option; user exporters and global providers are unchanged.
-        instrumentation_backend: None inherits the selected backend or legacy
-            OpenInference; openinference or genai explicitly selects that backend.
+        instrumentation_backend: None inherits the selected backend or defaults to GenAI.
+            Select openinference explicitly for the legacy integration.
             GenAI requires its separate optional extra. A newly owned GenAI handler
             defaults to SPAN_ONLY when the content environment setting is absent;
             explicit NO_CONTENT and valid event/span modes are respected. Existing

@@ -107,6 +107,7 @@ class ObservationSession:
         self._tool_futures: dict[Any, Any] = {}
         self._pending: set[tuple[int, int]] = set()
         self._anthropic_parents: set[tuple[int, int]] = set()
+        self._project_span = None
         self._state = "new"
         self._token = None
         self._started = 0.0
@@ -385,7 +386,9 @@ class ObservationSession:
                 self._anthropic_parents.discard(key)
                 observed_before = self._buffer.observed
                 try:
-                    self._buffer.add(span)
+                    self._buffer.add(
+                        self._project_span(span) if self._project_span else span
+                    )
                 except Exception:
                     self._buffer.loss(
                         "trace_capture_failed",

@@ -1,7 +1,7 @@
 # Pinned GenAI installation adaptation
 
-Only the `_instrument` methods in `_genai_openai.py`, `_genai_langchain.py`
-and `_genai_anthropic.py`
+Only the `_instrument` methods in `openai.py`, `langchain.py`, and `anthropic.py`
+under `src/kuma/capture_v2/instrumentation/adapter/`
 are adapted from OpenTelemetry's Apache-2.0 licensed 1.3b0 wheels. The adjacent
 LICENSE and NOTICE apply to this adapted code; they do not relicense KUMA.
 
@@ -18,8 +18,14 @@ The reproducible adaptation is deliberately limited: extract each original
 class's `_instrument` method; qualify its original module globals with
 `upstream.`; replace `TelemetryHandler` with `OwnedTelemetryHandler`; use
 `upstream.__name__` and `upstream.__version__` for original scope attribution.
-The enclosing subclass has its own singleton. All parsers, response objects,
-streams, callbacks, dependency checks and uninstall methods remain upstream.
+The enclosing subclass has its own singleton. The LangChain adapter also
+wraps three callbacks on its single owned handler instance. It records an explicit
+root agent version when available. It also starts a missing
+chat invocation without inventing a model name and records ToolMessage status
+separately from span status. Its execution context also binds direct tool
+dispatches to avoid recording the same call twice with `@kuma.tool`.
+Parsing, response objects, stream handling, dependency checks and uninstall
+methods remain upstream.
 No installed package or process environment is rewritten.
 
 The owned handler changes only the absent content-mode default to SPAN_ONLY.

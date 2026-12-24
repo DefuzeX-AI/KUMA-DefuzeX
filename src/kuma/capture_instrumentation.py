@@ -7,17 +7,21 @@ import threading
 from typing import Any
 
 from .capture_backend import (
-    check_genai_configuration,
     check_other_backend,
     module_name,
     validate_backend,
 )
+from .capture_v2.instrumentation import DEFAULT_FACTORY, InstrumentationAdapter
 from .errors import ConfigurationError
 
 _LOCK = threading.RLock()
 _OWNED: dict[str, tuple[Any, Any]] = {}
 _SELECTION: tuple[str, Any, str | None] | None = None
-_SUPPORTED = {"existing", "openai", "langchain", "langgraph", "anthropic"}
+_LEGACY_HOOKS = {
+    "openai": ("openai", "OpenAIInstrumentor"),
+    "langchain": ("langchain", "LangChainInstrumentor"),
+    "langgraph": ("langchain", "LangChainInstrumentor"),
+}
 
 
 def select_instrumentation(
@@ -86,9 +90,12 @@ def _prepare_owned_source(key: str, instrumentor: Any) -> None:
 
 def validate_framework(framework: str) -> None:
     """Reject unsupported integration names before storage or instrumentation side effects."""
-    if not isinstance(framework, str) or framework not in _SUPPORTED:
+    if not isinstance(framework, str) or (
+        framework != "existing" and not DEFAULT_FACTORY.supports(framework)
+    ):
         raise ConfigurationError(
-            "Choose existing, openai, langchain, langgraph or anthropic capture"
+            "Choose existing or a supported framework: "
+            + ", ".join(DEFAULT_FACTORY.frameworks())
         )
 
 
@@ -100,12 +107,12 @@ def prepare_instrumentation(
     Args:
         framework: existing preserves all application wiring; openai selects its
             provider hook, langchain/langgraph share one framework hook. Anthropic
-            requires explicit genai and a supported non-native-tracing client.
+            requires GenAI and a supported client.
         provider: Caller provider to preserve, or None to reuse a compatible global
             provider. With no such provider, selected integration gets a private SDK
             provider with default sampling and no exporter; it is never made global.
-        instrumentation_backend: None or openinference preserves the legacy hook;
-            genai explicitly selects pinned optional GenAI instrumentation.
+        instrumentation_backend: Default to GenAI when no backend has been selected.
+            Pass openinference to use the legacy integration.
     Returns:
         Provider for observe(), plus safe integration status. Existing external
         instrumentation is never rebound; its actual provider may require explicit
@@ -123,24 +130,16 @@ def prepare_instrumentation(
     validate_backend(instrumentation_backend, framework)
     if framework == "existing":
         return provider, {"framework": framework, "status": "application_owned"}
-    family = "langchain" if framework == "langgraph" else framework
-    backend = instrumentation_backend or "openinference"
-    if family == "anthropic" and backend != "genai":
+    backend = instrumentation_backend or "genai"
+    if backend == "openinference" and framework not in _LEGACY_HOOKS:
         raise ConfigurationError(
-            "Anthropic capture requires instrumentation_backend=genai"
+            f"{framework.capitalize()} capture requires instrumentation_backend=genai"
         )
-    key = family if backend == "openinference" else f"genai:{family}"
     try:
         with _LOCK:
-            class_name = {
-                "openai": "OpenAIInstrumentor",
-                "langchain": "LangChainInstrumentor",
-                "anthropic": "AnthropicInstrumentor",
-            }[family]
-            check_other_backend(backend, family, class_name)
-            _check_owned_backend(backend, family)
-            module = importlib.import_module(module_name(backend, family))
-            instrumentor = getattr(module, class_name)()
+            adapter = DEFAULT_FACTORY.create(framework) if backend == "genai" else None
+            family, instrumentor = _probe_hook(framework, adapter)
+            key = family if adapter is None else f"genai:{family}"
             owned = _OWNED.get(key)
             if owned is not None and owned[1].is_instrumented_by_opentelemetry:
                 instrumentor = owned[1]
@@ -161,10 +160,8 @@ def prepare_instrumentation(
                     "framework": framework,
                     "status": "external_binding_unverified",
                 }
-            if backend == "genai":
-                check_genai_configuration(module)
-                adapter = importlib.import_module(f"kuma._genai_{family}")
-                instrumentor = getattr(adapter, f"Owned{class_name}")()
+            if adapter is not None:
+                instrumentor, chosen = _prepare_adapter(adapter, provider, chosen)
             chosen = _compatible_provider(chosen, explicit=provider is not None)
             _install(instrumentor, chosen, backend)
             if not instrumentor.is_instrumented_by_opentelemetry:
@@ -176,10 +173,44 @@ def prepare_instrumentation(
             return chosen, {"framework": framework, "status": "kuma_enabled"}
     except Exception:
         pass  # Translate outside the handler so native dependency errors are not chained.
+    extra = "capture-genai" if backend == "genai" else "capture"
     raise ConfigurationError(
-        "Capture integration unavailable. Install its capture extra and use a compatible "
-        "provider; reuse an existing hook/provider instead of rebinding it."
+        f"Capture integration unavailable. Install kuma-defuzex[{extra}-{framework.replace('_', '-')}] "
+        "and use a compatible provider. Reuse an existing hook/provider instead of "
+        "rebinding it."
     )
+
+
+def _prepare_adapter(adapter: InstrumentationAdapter, provider: Any, chosen: Any):
+    """Resolve native binding or shared model instrumentation under the ownership lock."""
+    if adapter.check_native is not None:
+        adapter.check_native(chosen)
+    instrumentor = adapter.create_instrumentor()
+    if adapter.model_framework:
+        chosen, status = prepare_instrumentation(
+            adapter.model_framework, provider, "genai"
+        )
+        if status["status"] == "external_binding_unverified":
+            raise ConfigurationError(
+                "Existing model instrumentation must use existing mode"
+            )
+    return instrumentor, chosen
+
+
+def _probe_hook(
+    framework: str, adapter: InstrumentationAdapter | None
+) -> tuple[str, Any]:
+    """Check conflicting hooks before constructing a KUMA-owned instrumentor."""
+    if adapter is not None:
+        family = adapter.family
+        check_other_backend("genai", family, adapter.external_type.__name__)
+        _check_owned_backend("genai", family)
+        return family, adapter.external_type()
+    family, class_name = _LEGACY_HOOKS[framework]
+    check_other_backend("openinference", family, class_name)
+    _check_owned_backend("openinference", family)
+    module = importlib.import_module(module_name("openinference", family))
+    return family, getattr(module, class_name)()
 
 
 def _compatible_provider(chosen: Any, *, explicit: bool) -> Any:

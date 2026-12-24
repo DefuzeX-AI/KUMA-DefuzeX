@@ -15,6 +15,12 @@ from typing import Any
 
 from ._json_values import canonical_text, freeze_json
 from .capture_attributes import body_key, body_value, ordinary_value, valid_key
+from .capture_v2 import (
+    FUNCTION_STATUS,
+    LANGCHAIN_SCOPE,
+    LANGCHAIN_TOOL_STATUS,
+    ORIGINAL_OPERATION,
+)
 from .errors import ConfigurationError, ValidationError
 from .evidence.trace_semantics import semantic_key
 from .evidence.trace_tool_content import TOOL_CONTENT_KEYS, TOOL_METADATA_KEYS
@@ -166,11 +172,18 @@ def _snapshots(document: dict) -> MaskSpansParams:
     return MaskSpansParams(MappingProxyType(result))
 
 
-def _protected(key: str, operation: str | None) -> bool:
+def _protected(key: str, span: dict) -> bool:
     """Keep semantic source/association and usage attributes outside content editing."""
+    operation = span["attributes"].get("gen_ai.operation.name")
     canonical = semantic_key(key, operation) or key
     return (
-        canonical in TOOL_METADATA_KEYS
+        (
+            key == LANGCHAIN_TOOL_STATUS
+            and operation == "execute_tool"
+            and span["scope"]["name"] == LANGCHAIN_SCOPE
+        )
+        or key in {FUNCTION_STATUS, ORIGINAL_OPERATION}
+        or canonical in TOOL_METADATA_KEYS
         or canonical == "gen_ai.operation.name"
         or canonical.startswith(
             ("gen_ai.usage.", "gen_ai.request.", "gen_ai.response.")
@@ -340,8 +353,7 @@ def _patch(span: dict, patch: SpanPatch, limits: Any, reasons: set[str]) -> bool
         raise ValueError("invalid mask patch")
     deletes, sets = _canonical_patch(patch, span)
     keys = deletes | set(sets)
-    operation = span["attributes"].get("gen_ai.operation.name")
-    if any(not valid_key(key) or _protected(key, operation) for key in keys):
+    if any(not valid_key(key) or _protected(key, span) for key in keys):
         raise ValueError("invalid mask keys")
     original = _effective(span)
     effective = copy.deepcopy(original)

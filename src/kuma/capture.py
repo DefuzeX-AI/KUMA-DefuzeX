@@ -195,11 +195,11 @@ class CaptureSession:
             run_name: Optional exact safe grouping label, 1..200 characters without
                 surrounding whitespace. Saved and reused on upload; None omits it.
                 Separate from transient name and recorded Agent identity.
-            framework: existing, openai, langchain, langgraph or anthropic selects wiring.
-                Anthropic requires the genai backend and client >=0.51.0,<1;
-                native tracing-capable clients are rejected before owned setup.
+            framework: existing, openai, langchain, langgraph, anthropic, openai_agents
+                or google_adk selects wiring.
+                Anthropic requires the genai backend and client >=0.51.0,<3.
                 None (default) uses instrument's selection, otherwise existing wiring.
-            instrumentation_backend: None inherits the selected backend or OpenInference;
+            instrumentation_backend: None inherits the selected backend or defaults to GenAI;
                 openinference or genai explicitly selects it for a framework. Existing
                 wiring rejects an explicit backend. Newly owned GenAI handlers default
                 to SPAN_ONLY when the content environment setting is absent; explicit
@@ -425,6 +425,12 @@ class CaptureSession:
             # anthropic>=2 also traces each call itself, as a child of the
             # owned hook's span; keep one span per model call.
             self._observation._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
+        if self._instrumentation["status"] in {"kuma_enabled", "kuma_reused"}:
+            from .capture_v2.trace_mapping.normalize import span_projector
+
+            self._observation._project_span = span_projector(
+                self._instrumentation["framework"]
+            )
         self._observation.__enter__()
         self._state = "active"
         self._active_token = _ACTIVE_CAPTURE.set(self)
@@ -728,9 +734,11 @@ def capture(
             unnamed. Persisted separately from name; never inferred from it.
         framework: None (default) uses instrument's selection or existing wiring;
             explicit existing observes application-owned OTel wiring and overrides selection;
-            openai/langchain/langgraph explicitly enable the supported optional hook.
-            anthropic requires genai and client >=0.51.0,<1 without native tracing.
-        instrumentation_backend: None inherits the selected backend or OpenInference;
+            openai/langchain/langgraph enable the matching optional hook.
+            openai_agents combines agent and OpenAI model hooks.
+            google_adk uses ADK's global OTel SDK provider and native spans.
+            anthropic requires genai and client >=0.51.0,<3.
+        instrumentation_backend: None inherits the selected backend or defaults to GenAI;
             openinference or genai explicitly selects one optional framework hook.
             Explicit existing rejects this option. Newly owned GenAI handlers default
             to SPAN_ONLY when the content environment setting is absent; explicit

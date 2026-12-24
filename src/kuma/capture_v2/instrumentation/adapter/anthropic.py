@@ -8,7 +8,8 @@ from typing import Any
 
 from opentelemetry.instrumentation.genai import anthropic as upstream
 
-from ._genai_handler import OwnedTelemetryHandler
+from ..base import InstrumentationAdapter
+from ..handler import OwnedTelemetryHandler
 
 
 class OwnedAnthropicInstrumentor(upstream.AnthropicInstrumentor):
@@ -124,3 +125,8 @@ class OwnedAnthropicInstrumentor(upstream.AnthropicInstrumentor):
                 "AsyncMessages.parse",
                 upstream.async_messages_create(handler),
             )
+
+
+ADAPTER = InstrumentationAdapter(
+    "anthropic", upstream, upstream.AnthropicInstrumentor, OwnedAnthropicInstrumentor
+)

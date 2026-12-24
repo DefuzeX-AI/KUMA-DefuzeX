@@ -330,7 +330,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
     exporter=InMemorySpanExporter();provider.add_span_processor(SimpleSpanProcessor(exporter))
     instrumentor=LangChainInstrumentor();instrumentor.instrument(tracer_provider=provider)
     global_before=get_tracer_provider()
-    with capture('Add 2 and 3.',framework='langchain',tracer_provider=provider,repo_path=sys.argv[2],storage_path=sys.argv[3]) as session:
+    with capture('Add 2 and 3.',framework='langchain',instrumentation_backend='openinference',tracer_provider=provider,repo_path=sys.argv[2],storage_path=sys.argv[3]) as session:
         assert calls.langchain_call()=='5'
     expected=3 if sampler is ALWAYS_ON else 0
     assert len(session.export()['observation']['spans'])==expected
@@ -570,6 +570,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             with capture(
                 "Inspect the configuration.",
                 framework="langchain",
+                instrumentation_backend="openinference",
                 repo_path=repo,
                 storage_path=store,
                 mask_spans=selected_mask,
@@ -585,6 +586,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
                 capture(
                     "Inspect the configuration.",
                     framework="langchain",
+                    instrumentation_backend="openinference",
                     repo_path=repo,
                     storage_path=store,
                 ) as failed,
@@ -608,6 +610,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             with capture(
                 "Add 2 and 3.",
                 framework="langgraph",
+                instrumentation_backend="openinference",
                 repo_path=repo,
                 storage_path=store,
                 limits=TraceEvidenceLimits(max_spans=1),
@@ -627,7 +630,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
         calls = module_file(
             "capture_context_calls", ROOT / "examples/instrumented_observation.py"
         )
-        provider, _ = prepare_instrumentation("langchain", None)
+        provider, _ = prepare_instrumentation("langchain", None, "openinference")
         with (
             workspace_tree() as (_, repo, store),
             provider.get_tracer("external-context-test").start_as_current_span(
@@ -637,6 +640,7 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
             with capture(
                 "Add 2 and 3.",
                 framework="langchain",
+                instrumentation_backend="openinference",
                 repo_path=repo,
                 storage_path=store,
             ) as recorded:
@@ -871,6 +875,7 @@ class BrowserUploadTests(unittest.TestCase):
                 with (
                     client.capture(
                         "Synthetic task",
+                        instrumentation_backend="openinference",
                         tracer_provider=provider,
                         repo_path=self.repo,
                         storage_path=self.saved,

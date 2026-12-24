@@ -1,9 +1,9 @@
 """Optional OpenAI clients with an explicit, local KUMA capture scope.
 
-Install kuma-defuzex[capture-openai]. Requests, streaming resources, exceptions,
+Install kuma-defuzex[capture-genai-openai]. Requests, streaming resources, exceptions,
 retries and client ownership remain upstream OpenAI behavior. Import/constructor
-does not install instrumentation; capture entry selects the existing optional
-OpenInference hook. This module is not a replacement for the entire openai API.
+does not install instrumentation; capture entry uses GenAI by default or the
+selected integration. This module is not a replacement for the entire openai API.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ try:
     from openai import OpenAI as _OpenAI
 except ImportError:
     raise ImportError(
-        "KUMA OpenAI clients require the optional kuma-defuzex[capture-openai] extra"
+        "KUMA OpenAI clients require the optional kuma-defuzex[capture-genai-openai] extra"
     ) from None
 
 from .capture import CaptureSession, capture
@@ -52,7 +52,7 @@ class _CaptureClient:
                 capture(), not to the provider; retained unchanged by the span-only hook.
             tracer_provider: Existing compatible OTel provider or None to reuse KUMA
                 wiring/global compatible provider. External hooks are never replaced.
-            instrumentation_backend: None inherits the selected backend or OpenInference;
+            instrumentation_backend: None inherits the selected backend or defaults to GenAI;
                 openinference or genai selects the optional OpenAI hook. Newly owned
                 GenAI handlers default to SPAN_ONLY when the content environment
                 setting is absent; explicit NO_CONTENT and valid event/span modes
@@ -86,7 +86,7 @@ class _CaptureClient:
                 limits, or on entry missing integration/unsafe storage/provider conflict.
                 Normal-exit persistence failure raises; original Agent failure wins.
         Preconditions:
-            Install capture-openai and enter this scope in the context that owns one
+            Install capture-genai-openai and enter this scope in the context that owns one
             task. Finish or explicitly close streams and join bound workers before exit.
         Postconditions:
             The original client, provider request inputs and response objects are unchanged.
