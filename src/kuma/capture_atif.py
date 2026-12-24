@@ -14,6 +14,7 @@ from ._capture_atif_content import (
 )
 from .capture_privacy import redact_capture_json
 from .capture_store import validate_capture
+from .capture_v2.trace_mapping import root_agent_identity
 from .errors import ValidationError
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_atif import atif_events
@@ -42,8 +43,21 @@ def _clean(value: Any, redact_sensitive: bool) -> tuple[dict, bool]:
     return clean, changed
 
 
-def _agent(name: Any, version: Any, redact_sensitive: bool) -> dict:
-    """Validate caller-declared identity; never derive Agent identity from model/span names."""
+def _agent(
+    name: Any, version: Any, redact_sensitive: bool, *, observation: dict
+) -> dict:
+    """Caller declaration takes precedence over a recorded root and the recorder."""
+    extra = {"identity_source": "caller_declaration"}
+    if name is None and version is None:
+        root = root_agent_identity(observation["spans"])
+        if root is None:
+            name, version = "KUMA capture exporter", observation["sdk_version"]
+            extra["identity_source"] = "capture_recorder"
+        else:
+            name, version = root.name, root.version or "unknown"
+            extra["identity_source"] = "root_agent_span"
+            if root.version is None:
+                extra["version_source"] = "unknown"
     if any(
         not isinstance(v, str) or not v.strip() or len(v) > 200 for v in (name, version)
     ):
@@ -51,7 +65,7 @@ def _agent(name: Any, version: Any, redact_sensitive: bool) -> dict:
             "Declare Agent name and version as nonblank strings up to 200 characters"
         )
     clean, _ = _clean({"name": name, "version": version}, redact_sensitive)
-    clean["extra"] = {"identity_source": "caller_declaration"}
+    clean["extra"] = extra
     return clean
 
 
@@ -219,10 +233,12 @@ def capture_to_atif(
         document: Required kuma.capture.v1 object from session.export() or
             a decoded saved capture JSON; never a filename or active session. Input is not mutated.
         agent_name: Optional caller-declared Agent name, nonblank, at most 200 characters.
-            If both identity fields are omitted, use marked KUMA recorder identity.
+            If both fields are omitted, prefer the single named root agent span.
+            Without one, use marked KUMA recorder identity.
             Never inferred from recorded model names.
         agent_version: Optional caller-declared Agent version, same bounds as agent_name.
-            Supply both fields or neither; the recorder uses the recorded SDK version.
+            Supply both fields or neither. A named root without a version uses
+            "unknown". Only the recorder uses the recorded SDK version.
         redact_sensitive: None (default) or False retains content under user rules.
             Omission inherits the stored privacy marker; True rejects raw input.
             Local preservation warns; it never grants upload or paid-Judge consent.
@@ -263,13 +279,7 @@ def capture_to_atif(
     clean, changed = _clean(dict(document), redact_sensitive)
     source = validate_capture(clean, redact_sensitive=redact_sensitive)
     observation = source["observation"]
-    if agent_name is None and agent_version is None:
-        agent = _agent(
-            "KUMA capture exporter", observation["sdk_version"], redact_sensitive
-        )
-        agent["extra"]["identity_source"] = "capture_recorder"
-    else:
-        agent = _agent(agent_name, agent_version, redact_sensitive)
+    agent = _agent(agent_name, agent_version, redact_sensitive, observation=observation)
     spans = sorted(observation["spans"], key=lambda s: s["start_time_unix_nano"])
     order = {_key(span): index for index, span in enumerate(spans)}
     steps, unmapped, proposals = [], [], {}

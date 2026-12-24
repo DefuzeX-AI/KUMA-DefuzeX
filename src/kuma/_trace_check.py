@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ._capture_atif_content import _proposal, render_output, tool_identity_resolution
 from ._trace_admission import AdmissionError, admit, partition_source
+from .capture_v2.trace_mapping import normalize_trace
 from .errors import ValidationError
 from .repository.case_artifact_io import _unique_object
 
@@ -133,7 +134,7 @@ def _model(check, span, loc):
     return representation == "text" and bool(proposals) and not _text(text)
 
 
-def _tool_span(check, span, loc, seen):
+def _tool_span(check, span, loc, seen, mapping):
     """Inspect actual same-span tool arguments/results, preserving explicit error semantics."""
     identity, conflict = tool_identity_resolution(span)
     key = (span["trace_id"], identity)
@@ -144,13 +145,15 @@ def _tool_span(check, span, loc, seen):
     elif key in seen:
         check.add("tool_id_duplicate", loc + "/attributes")
     seen.add(key)
-    if span["status"] not in {"ok", "error"}:
+    outcome = mapping.outcome_for(span) if mapping is not None else None
+    status = outcome.value if outcome is not None else span["status"]
+    if status not in {"ok", "error"}:
         check.add("tool_status_unknown", loc + "/status")
     for field, code in (
         ("arguments", "tool_arguments_missing"),
         ("result", "tool_result_missing"),
     ):
-        if field == "result" and span["status"] == "error":
+        if field == "result" and status == "error":
             continue
         if span["tool_content_status"][field] not in {"present", "redacted"}:
             check.add(code, loc + "/tool_content_status/" + field)
@@ -164,7 +167,13 @@ def _tool_span(check, span, loc, seen):
 
 
 def _observation_quality(
-    check, observation, span_locations, summary_location, activity_location
+    check,
+    observation,
+    span_locations,
+    summary_location,
+    activity_location,
+    *,
+    mapping=None,
 ):
     """Inspect recorded capture boundaries using the supplied actual coordinates."""
     check.evidence_scope = "capture_model_tool_boundaries"
@@ -175,7 +184,7 @@ def _observation_quality(
             models.append(_model(check, span, loc))
         if "tool_content_status" in span:
             activity = True
-            _tool_span(check, span, loc, seen)
+            _tool_span(check, span, loc, seen, mapping)
     if not activity:
         check.add("reply_missing", activity_location)
     elif not models and observation["execution_status"] == "completed":
@@ -183,6 +192,8 @@ def _observation_quality(
     if observation["execution_status"] == "completed" and models and all(models):
         check.add("reply_missing", activity_location)
     reasons = set(observation["reasons"])
+    if mapping is not None and mapping.completion_unconfirmed:
+        reasons.add("trace_model_completion_unconfirmed")
     intentional = "user_blocked" in reasons and reasons <= {
         "user_blocked",
         "trace_attribute_not_allowlisted",
@@ -199,7 +210,7 @@ def _observation_quality(
         check.add("capture_gap", summary_location)
 
 
-def _capture(check, value, prefix="/observation"):
+def _capture(check, value, prefix="/observation", *, mapping=None):
     """Check admitted observation fields without creating identities or turns."""
     _observation_quality(
         check,
@@ -207,6 +218,7 @@ def _capture(check, value, prefix="/observation"):
         [f"{prefix}/spans/{index}" for index in range(len(value["spans"]))],
         prefix + "/capture_summary",
         prefix + "/spans",
+        mapping=mapping,
     )
 
 
@@ -285,7 +297,7 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-def _known_outcome(result):
+def _known_outcome(result, mapping=None):
     """Read confirmed outcome coordinates, refusing conflicting or malformed declarations."""
     extra = _object(result.get("extra"))
     values = []
@@ -294,7 +306,15 @@ def _known_outcome(result):
     execution = _object(_object(extra.get("abb")).get("tool_execution"))
     if "ok" in execution:
         values.append(execution["ok"])
-    status = _object(_object(extra.get("kuma")).get("source_span")).get("status")
+    source = _object(_object(extra.get("kuma")).get("source_span"))
+    outcome = mapping.outcome_for(source) if mapping is not None and source else None
+    if outcome is not None:
+        identity, conflict = tool_identity_resolution(source)
+        if conflict or not identity or identity != result.get("source_call_id"):
+            return None
+        if outcome.value not in {"ok", "error"}:
+            return None
+    status = outcome.value if outcome is not None else source.get("status")
     if status in ("ok", "error"):
         values.append(status == "ok")
     if values and all(type(v) is bool and v is values[0] for v in values):
@@ -344,7 +364,7 @@ def _serialized_message(message):
     )
 
 
-def _atif_results(check, step, loc, calls, results):
+def _atif_results(check, step, loc, calls, results, mapping):
     """Compare explicit result references with preceding calls in one trajectory scope."""
     for number, result in enumerate(step.get("observation", {}).get("results", [])):
         pos = loc + f"/observation/results/{number}"
@@ -354,7 +374,7 @@ def _atif_results(check, step, loc, calls, results):
         if identity in results:
             check.add("tool_id_duplicate", pos)
         results.add(identity)
-        outcome = _known_outcome(result)
+        outcome = _known_outcome(result, mapping)
         if outcome is None:
             check.add("tool_status_unknown", pos + "/extra")
         if outcome is False:
@@ -424,7 +444,7 @@ def _atif_capture_quality(check, value, location):
 
     capture = _object(_object(value.get("extra")).get("kuma_capture"))
     if capture.get("schema_version") != "kuma.capture_atif.v1":
-        return
+        return None, None
     prefix = location + "/extra/kuma_capture"
     try:
         pairs = list(_atif_capture_spans(value, capture, location))
@@ -435,24 +455,26 @@ def _atif_capture_quality(check, value, location):
         )
     except Exception:
         check.add("capture_projection_invalid", prefix)
-        return
+        return None, None
+    mapping = normalize_trace(observation["spans"], capture.get("instrumentation"))
     _observation_quality(
         check,
         observation,
         [loc for _, loc in pairs],
         prefix + "/observation_metadata/capture_summary",
         prefix + "/observation_metadata",
+        mapping=mapping,
     )
     _check_capture_step_messages(check, value, location)
     for index, record in enumerate(capture["unmapped_spans"]):
         if record.get("reason") == "tool_association_unavailable":
             check.add("tool_result_orphan", prefix + f"/unmapped_spans/{index}")
-    return observation["execution_status"]
+    return observation["execution_status"], mapping
 
 
 def _atif(check, value, location=""):
     """Check ATIF call/result relationships per declared trajectory scope."""
-    execution = _atif_capture_quality(check, value, location)
+    execution, mapping = _atif_capture_quality(check, value, location)
     check.evidence_scope = "atif_conversation_and_tools"
     calls, results = {}, set()
     _atif_turn(check, value, location, execution)
@@ -467,7 +489,7 @@ def _atif(check, value, location=""):
             if identity in calls:
                 check.add("tool_id_duplicate", loc + f"/tool_calls/{number}")
             calls[identity] = loc + f"/tool_calls/{number}"
-        _atif_results(check, step, loc, calls, results)
+        _atif_results(check, step, loc, calls, results, mapping)
     for identity in (key for key in calls if key not in results):
         check.add("tool_call_unresolved", calls[identity])
     for index, child in enumerate(value.get("subagent_trajectories") or []):
@@ -751,7 +773,9 @@ def _check_capture_atif(check, document, result, requirements):
     """Require the actual converted ATIF submission to pass the same local gate."""
     from .trajectory_capture import _prepare_capture_atif
 
-    _capture(check, document["observation"])
+    observation = document["observation"]
+    mapping = normalize_trace(observation["spans"], document["instrumentation"])
+    _capture(check, observation, mapping=mapping)
     if check.findings:
         return
     mode = check.admission_scope == "capture_default_preflight"

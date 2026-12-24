@@ -240,8 +240,10 @@ The interface names follow Moshiii's PR182; KUMA retains its independently teste
 lifecycle, exclusion and consent implementation rather than the draft implementation.
 
 The SDK uses `capture_to_atif` on finalized captures before new trajectory
-imports. It also remains available for local export. Omit both identity fields
-for marked recorder metadata or provide both as an explicit caller declaration.
+imports. It also remains available for local export. Supply both identity fields
+to override the recorded identity for that conversion. With neither field, the
+SDK uses a single named root agent span or falls back to marked recorder metadata.
+See [Agent identity](genai-capture.md#agent-identity) for the selection rules.
 The existing observation store is separate. Equal start timestamps preserve
 the recorded capture order, not an inferred causal order. Earlier SDKs sorted
 ties by IDs, so original order cannot be recovered from those historical captures.
@@ -267,8 +269,9 @@ For a previously exported capture file, see
 python examples/capture_to_atif.py capture.json --agent-name MyAgent --agent-version 2026.11 > trajectory.json
 ```
 
-The original capture is never changed. Agent name/version are caller declarations
-or explicitly marked recorder metadata, not inferred Agent identity. No synthetic session, reasoning, token/cost
+The original capture is never changed. Re-exporting an older capture with a named
+root agent can produce a different ATIF trajectory ID because identity participates
+in its digest. No synthetic reasoning, token/cost
 totals, completion outcome or tool success is added. `prepare_atif` and explicit
 `KumaClient.trajectory().upload_atif` can consume the result under their existing limits.
 
@@ -315,10 +318,14 @@ or behavioral-success claim.
 Install the extra matching your Agent, for example:
 
 ```sh
-python -m pip install -e ".[capture-langgraph]"
+python -m pip install -e ".[capture-genai-langgraph]"
 ```
 
-Run that command from this source checkout, or install the matching extra from
+GenAI is the default for a named framework without a prior selection. To keep
+OpenInference, install `[capture-langgraph]` and pass
+`instrumentation_backend="openinference"` with `framework="langgraph"`.
+
+Run the command from this source checkout, or install the matching extra from
 the released package. Keep your Agent's normal
 model/tool configuration. Wrap its ordinary invocation:
 
@@ -436,7 +443,7 @@ or the exported observation before Judge; zero retained spans are rejected local
 
 ## Capture boundaries
 
-The table records the historical0.5.0 integration matrix, not the complete current
+The table records the historical 0.5.0 OpenInference integration matrix, not the complete current
 wrapper test inventory. Later sync/async Chat/Responses and stream evidence is
 documented in [OpenAI capture](openai-capture.md). Current omitted framework=None
 uses instrument's selection, falling back to existing wiring; explicit existing

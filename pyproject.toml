@@ -43,6 +43,18 @@ capture-langchain = [
     "openinference-instrumentation-langchain>=0.1.76,<0.2",
     "opentelemetry-sdk>=1.30,<2",
 ]
+capture-genai-openai-agents = [
+    "openai-agents==0.29.0",
+    "openai>=3.16.2,<4",
+    "opentelemetry-instrumentation-genai-openai-agents==1.3b0",
+    "opentelemetry-instrumentation-genai-openai==1.3b0",
+    "opentelemetry-util-genai==1.3b0",
+    "opentelemetry-sdk>=1.43,<2",
+]
+capture-genai-google-adk = [
+    "google-adk==2.17.1",
+    "opentelemetry-sdk>=1.43,<2",
+]
 capture-genai-openai = [
     "openai>=3.16.2,<4",
     "opentelemetry-instrumentation-genai-openai==1.3b0",

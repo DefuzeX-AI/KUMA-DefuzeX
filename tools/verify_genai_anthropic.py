@@ -22,8 +22,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from kuma import block, capture, capture_to_atif
 from kuma import capture_instrumentation as wiring
-from kuma._genai_anthropic import OwnedAnthropicInstrumentor
 from kuma.capture_store import load_capture
+from kuma.capture_v2.instrumentation.adapter.anthropic import OwnedAnthropicInstrumentor
 from kuma.errors import ConfigurationError
 from kuma.mask import MaskSpansResult, SpanPatch
 from kuma.trajectory_atif import prepare_atif
@@ -480,9 +480,8 @@ class GenAIAnthropicTests(unittest.TestCase):
         self.loop.run_until_complete(run())
 
     def test_missing_wrong_backend_native_client_and_provider_conflicts(self):
-        for backend in (None, "openinference"):
-            with self.assertRaises(ConfigurationError):
-                wiring.prepare_instrumentation("anthropic", self.provider, backend)
+        with self.assertRaises(ConfigurationError):
+            wiring.prepare_instrumentation("anthropic", self.provider, "openinference")
         with (
             patch("importlib.metadata.version", return_value="1.17.0"),
             self.assertRaises(ConfigurationError),
@@ -495,7 +494,7 @@ class GenAIAnthropicTests(unittest.TestCase):
         ):
             wiring.prepare_instrumentation("anthropic", self.provider, "genai")
         self.assertFalse(OwnedAnthropicInstrumentor().is_instrumented_by_opentelemetry)
-        wiring.prepare_instrumentation("anthropic", self.provider, "genai")
+        wiring.prepare_instrumentation("anthropic", self.provider)
         self.assertEqual(
             wiring.prepare_instrumentation("anthropic", self.provider, "genai")[1][
                 "status"

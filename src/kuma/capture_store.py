@@ -14,6 +14,7 @@ from typing import Any
 
 from ._json_values import canonical_text
 from ._run_name import validate_run_name
+from .capture_v2.instrumentation import DEFAULT_FACTORY
 from .errors import ConfigurationError, KumaError, ValidationError
 from .evidence.tracking._log_paths import open_verified_log
 from .repository._case_file_directory import pinned_case_directory
@@ -93,8 +94,10 @@ def validate_capture(value: Any, *, redact_sensitive: bool | None = None) -> dic
         not isinstance(integration, dict)
         or set(integration) != {"framework", "status"}
         or not isinstance(integration["framework"], str)
-        or integration["framework"]
-        not in {"existing", "openai", "langchain", "langgraph", "anthropic"}
+        or (
+            integration["framework"] != "existing"
+            and not DEFAULT_FACTORY.supports(integration["framework"])
+        )
         or not isinstance(integration["status"], str)
         or integration["status"]
         not in {
