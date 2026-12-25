@@ -68,8 +68,8 @@ def workspace_tree():
         yield root, repo, store
 
 
-def standard_capture(repo, store):
-    """Record a complete offline synthetic dispatch and explicit model boundary."""
+def standard_capture(repo, store, *, record_reply=True):
+    """Record a real local tool and optionally its synthetic model reply."""
     from opentelemetry.sdk.trace import TracerProvider
 
     from kuma import tool
@@ -89,12 +89,13 @@ def standard_capture(repo, store):
             auto_upload=False,
         ) as recording:
             total = add(2, 3)
-            with provider.get_tracer("offline.standard").start_as_current_span(
-                "synthetic model"
-            ) as span:
-                span.set_attribute("gen_ai.operation.name", "chat")
-                span.set_attribute("input.value", "Report the recorded sum.")
-                span.set_attribute("output.value", f"The sum is {total}.")
+            if record_reply:
+                with provider.get_tracer("offline.standard").start_as_current_span(
+                    "synthetic model"
+                ) as span:
+                    span.set_attribute("gen_ai.operation.name", "chat")
+                    span.set_attribute("input.value", "Report the recorded sum.")
+                    span.set_attribute("output.value", f"The sum is {total}.")
         return recording.capture_id, recording.export()
     finally:
         provider.shutdown()
@@ -419,24 +420,42 @@ for sampler in [ALWAYS_ON,ALWAYS_OFF]:
         self,
     ):
         with workspace_tree() as (root, repo, store):
-            # The original framework recording remains a quality-negative
-            # control when it lacks a tool call ID or a standard text projection.
-            original_id, original = self.run_demo("langgraph", repo, store)
+            from kuma import capture_to_atif
             from kuma._trace_check import _analyze
 
-            self.assertNotEqual(_analyze(original)["exit_code"], 0)
+            identifier, document = self.run_demo("langgraph", repo, store)
+            self.assertEqual(_analyze(document, redact_sensitive=False)["exit_code"], 0)
+            steps = capture_to_atif(document, redact_sensitive=False)["steps"]
+            calls = [call for step in steps for call in step.get("tool_calls", [])]
+            results = [
+                result
+                for step in steps
+                for result in step.get("observation", {}).get("results", [])
+            ]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["arguments"], {"a": 2, "b": 3})
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["source_call_id"], calls[0]["tool_call_id"])
+            self.assertEqual(results[0]["content"], "5")
+            self.assertIn("5", [s["message"] for s in steps if s["source"] == "agent"])
+
+            incomplete_id, incomplete = standard_capture(
+                repo, store, record_reply=False
+            )
+            report = _analyze(incomplete, redact_sensitive=False)
+            self.assertEqual(report["exit_code"], 1)
+            self.assertIn("reply_unverified", [f["code"] for f in report["findings"]])
             with (
                 patch.object(CAPTURE_MODULE, "KumaClient") as factory,
                 self.assertRaises(ValidationError),
             ):
                 judge_capture(
-                    original_id,
+                    incomplete_id,
                     repo_path=repo,
                     storage_path=store,
                     redact_sensitive=False,
                 )
             factory.assert_not_called()
-            identifier, document = standard_capture(repo, store)
             exported = cli(
                 "export",
                 identifier,
