@@ -81,6 +81,7 @@ class FactoryTests(unittest.TestCase):
         with (
             patch.object(wiring, "_SELECTION", None),
             patch.object(wiring, "_OWNED", {}),
+            patch.object(wiring, "version", return_value="1.3b0"),
             patch.object(wiring, "_probe_hook") as probe,
             patch.object(DEFAULT_FACTORY, "create") as create,
         ):
