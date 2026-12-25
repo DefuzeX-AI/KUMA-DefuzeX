@@ -249,6 +249,7 @@ jobs:
       - run: coverage run --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_capture_boundaries.py
       - run: coverage run --append --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_capture.py
       - run: coverage run --append --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli tools/verify_review_fixes.py
+      - run: coverage run --append --branch --source=kuma.capture,kuma.capture_store,kuma.capture_instrumentation,kuma.capture_cli -m unittest discover -s tests -p test_capture_custom_integration.py
       - run: coverage report --fail-under=100
       # These need the OpenTelemetry SDK / Anthropic packages installed above.
       - run: python tools/verify_capture_decorators.py

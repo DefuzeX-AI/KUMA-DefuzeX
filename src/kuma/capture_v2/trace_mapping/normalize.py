@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from functools import partial
 
 from .base import Span, ToolOutcome, TraceMapping
-from .integrations import DEFAULT_REGISTRY
 from .registry import MappingRegistry
+from .strategies import DEFAULT_REGISTRY
+
+_OUTCOMES = ContextVar("kuma_explicit_tool_outcomes", default=None)
 
 
 class _ProjectedSpan:
@@ -73,26 +76,38 @@ def normalize_trace(
     *,
     registry: MappingRegistry = DEFAULT_REGISTRY,
 ) -> TraceMapping:
-    """Read only validated, owned Capture sources. No edits to evidence or wire data."""
+    """Use built-ins only for owned hooks, plus any explicitly bound capture evidence."""
     result = TraceMapping()
-    if not isinstance(instrumentation, Mapping) or instrumentation.get(
-        "status"
-    ) not in ("kuma_enabled", "kuma_reused"):
-        return result
-    framework = instrumentation.get("framework")
-    if not isinstance(framework, str) or framework == "existing":
+    metadata = instrumentation if isinstance(instrumentation, Mapping) else {}
+    framework = metadata.get("framework")
+    owned = (
+        metadata.get("status") in ("kuma_enabled", "kuma_reused")
+        and isinstance(framework, str)
+        and framework != "existing"
+    )
+    outcomes = _OUTCOMES.get()
+    if not owned and not outcomes:
         return result
     for span in spans:
         op = span["attributes"].get("gen_ai.operation.name")
         if not isinstance(op, str):
             continue
         scope = span["scope"]
-        strategy = registry.resolve(scope["name"], scope["version"], op)
-        if strategy is None:
+        strategy = (
+            registry.resolve(scope["name"], scope["version"], op) if owned else None
+        )
+        reported = ToolOutcome.UNKNOWN
+        if strategy is not None:
+            facts = strategy(span, framework)
+            result.completion_unconfirmed |= facts.completion_unconfirmed
+            reported = facts.outcome
+        if op != "execute_tool":
             continue
-        facts = strategy(span, framework)
-        result.completion_unconfirmed |= facts.completion_unconfirmed
-        if op == "execute_tool" and facts.outcome is not ToolOutcome.UNKNOWN:
+        if outcomes:
+            pair = outcomes.get((span.get("trace_id"), span.get("span_id")))
+            if pair and pair[0] == span["attributes"]:
+                reported = resolve_tool_outcome(reported.value, pair[1])
+        if reported is not ToolOutcome.UNKNOWN:
             key = span["trace_id"], span["span_id"]
-            result.outcomes[key] = resolve_tool_outcome(span["status"], facts.outcome)
+            result.outcomes[key] = resolve_tool_outcome(span["status"], reported)
     return result

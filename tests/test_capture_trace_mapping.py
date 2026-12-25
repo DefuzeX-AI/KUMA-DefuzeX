@@ -54,6 +54,30 @@ class MappingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             registry.register("", "1", "chat", strategy)
 
+    def test_no_tool_identity_needed_without_a_reported_outcome(self):
+        span = tool()
+        del span["trace_id"], span["span_id"]
+        del span["attributes"][LANGCHAIN_TOOL_STATUS]
+        self.assertFalse(normalize_trace([span], OWNED).outcomes)
+        span["scope"]["name"] = "unregistered"
+        self.assertFalse(normalize_trace([span], OWNED).outcomes)
+
+    def test_falsey_callable_is_still_a_registered_strategy(self):
+        from kuma.capture_v2.trace_mapping.base import SpanFacts
+
+        class Strategy:
+            def __bool__(self):
+                return False
+
+            def __call__(self, span, framework):
+                return SpanFacts(ToolOutcome.ERROR)
+
+        registry = MappingRegistry()
+        registry.register(LANGCHAIN_SCOPE, "1.3b0", "execute_tool", Strategy())
+        span = tool()
+        result = normalize_trace([span], OWNED, registry=registry)
+        self.assertIs(result.outcome_for(span), ToolOutcome.ERROR)
+
     def test_status_matrix_preserves_source(self):
         for status, reported, expected in (
             ("ok", "success", ToolOutcome.SUCCESS),

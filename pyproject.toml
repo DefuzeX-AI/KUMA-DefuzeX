@@ -109,6 +109,7 @@ kuma = "kuma.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"kuma.capture_v2.integration.prompts" = ["*.md"]
 kuma = ["py.typed", "vendor_genai/LICENSE", "vendor_genai/NOTICE", "vendor_genai/README.md"]
 
 [tool.setuptools.dynamic]

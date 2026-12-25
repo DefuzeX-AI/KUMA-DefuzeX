@@ -175,6 +175,7 @@ class CaptureSession:
         run_name: str | None = None,
         framework: str | None = None,
         instrumentation_backend: str | None = None,
+        integration: str | os.PathLike | None = None,
         tracer_provider: Any = None,
         repo_path: str | os.PathLike = ".",
         storage_path: str | os.PathLike | None = None,
@@ -205,6 +206,7 @@ class CaptureSession:
                 to SPAN_ONLY when the content environment setting is absent; explicit
                 NO_CONTENT and valid event/span modes are respected. External hooks
                 and process environment are not reconfigured.
+            integration: Explicit local directory with manifest.json. Entry runs its trusted Python hooks.
             tracer_provider: Application-owned provider or None for the selected integration.
             repo_path: Existing workspace path, default current directory; never scanned.
             storage_path: Existing disjoint external parent, or None for ~/.kuma-captures.
@@ -242,6 +244,10 @@ class CaptureSession:
         self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
+        self._integration_path = integration
+        self._registration = None
+        self.tool_registry = None
+        self.repair_prompt: str | None = None
         self.upload_findings: list[dict[str, str]] = []
         self.uploaded_trace_id: str | None = None
         self._redact_sensitive = capture_content_mode(redact_sensitive)
@@ -354,6 +360,13 @@ class CaptureSession:
         outer = active_capture()
         if outer is None:
             return False
+        if (
+            self._integration_path is not None
+            and self._integration_path != outer._integration_path
+        ):
+            raise ConfigurationError(
+                "Nested capture requires the same outer integration"
+            )
         if self._mask_spans is not None and self._mask_spans is not outer._mask_spans:
             raise ConfigurationError(
                 "Nested capture requires the same outer mask_spans"
@@ -377,6 +390,7 @@ class CaptureSession:
         require_capture_allowed()
         result = copy.copy(self)
         result._requirements = copy.deepcopy(self._requirements)
+        result.upload_findings = []
         result._identifier = "cap_" + uuid.uuid4().hex
         # A decorator template is built at import time; re-read the
         # KUMA_CAPTURE_PERSIST veto for every invocation so a later local veto
@@ -409,9 +423,18 @@ class CaptureSession:
             self._repo_path, self._storage_path, create=True
         )
         preflight_capture_write(self._directory)
+        if self._integration_path is not None:
+            from .capture_v2.integration import IntegrationService
+
+            self._registration = IntegrationService.register(self._integration_path)
+            self.tool_registry = self._registration.tools
         provider, self._instrumentation = capture_instrumentation(
             self._framework, self._provider, self._instrumentation_backend
         )
+        if self._registration:
+            provider = self._registration.provider(
+                provider, self._instrumentation["framework"]
+            )
         with warned_substep():
             self._observation = observe(
                 tracer_provider=provider,
@@ -432,9 +455,25 @@ class CaptureSession:
                 self._instrumentation["framework"]
             )
         self._observation.__enter__()
+        if self._registration:
+            try:
+                self._registration.install(provider, self._observation)
+            except BaseException as error:
+                self._state = "closed"
+                self._observation.__exit__(type(error), error, error.__traceback__)
+                raise
         self._state = "active"
         self._active_token = _ACTIVE_CAPTURE.set(self)
         return self
+
+    def _stop_integration(self):
+        if self._state == "active" and self._registration:
+            try:
+                self._registration.uninstall()
+            except Exception:
+                # A broken hook must neither replace an agent failure nor permit upload.
+                self._auto_upload = False
+                self._registration.observer.loss()
 
     def _finalize(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         """Finalize and persist under the capture's initial policy without hiding Agent failure.
@@ -541,6 +580,7 @@ class CaptureSession:
             then attempts consented upload. Always resets context; no paid Judge.
         """
         try:
+            self._stop_integration()
             return self._exit(exc_type, exc, traceback)
         finally:
             if self._active_token is not None:
@@ -633,6 +673,7 @@ class CaptureSession:
             cannot later publish a result; no new model call or background retry.
         """
         try:
+            self._stop_integration()
             return await self._async_exit(exc_type, exc, traceback)
         finally:
             if self._active_token is not None:
@@ -709,6 +750,7 @@ def capture(
     run_name: str | None = None,
     framework: str | None = None,
     instrumentation_backend: str | None = None,
+    integration: str | os.PathLike | None = None,
     tracer_provider: Any = None,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
@@ -744,6 +786,7 @@ def capture(
             to SPAN_ONLY when the content environment setting is absent; explicit
             NO_CONTENT and valid event/span modes are respected. External hooks and
             process environment are not reconfigured.
+        integration: Explicit local directory with manifest.json. Entry runs its trusted Python hooks.
         tracer_provider: Existing SDK-compatible provider, preserved as-is. None
             reuses compatible global/established KUMA wiring, or creates a private
             no-exporter provider for an explicit selected integration.
@@ -787,6 +830,7 @@ def capture(
         run_name=run_name,
         framework=framework,
         instrumentation_backend=instrumentation_backend,
+        integration=integration,
         tracer_provider=tracer_provider,
         repo_path=repo_path,
         storage_path=storage_path,
