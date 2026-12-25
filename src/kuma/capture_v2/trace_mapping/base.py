@@ -41,4 +41,4 @@ class TraceMapping:
         """None leaves the ordinary OTel or ATIF validation path in control."""
         if not self.outcomes:
             return None
-        return self.outcomes.get((span["trace_id"], span["span_id"]))
+        return self.outcomes.get((span.get("trace_id"), span.get("span_id")))

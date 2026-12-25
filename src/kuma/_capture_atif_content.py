@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._json_values import canonical_text
-from .evidence.trace_tool_content import normalize_tool_content
+from .evidence.trace_tool_content import normalize_tool_content, recorded_tool_ids
 
 
 def canonical(value: Any) -> str:
@@ -301,15 +301,7 @@ def render_output(value: Any) -> tuple[str, str, list[dict], list[str]]:
 
 def tool_identity_resolution(span: dict) -> tuple[str | None, bool]:
     """Resolve explicit tool IDs and report disagreement without guessing an identity."""
-    attributes = span["attributes"]
-    identities = []
-    if "gen_ai.tool.call.id" in attributes:
-        identities.append(attributes["gen_ai.tool.call.id"])
-    result = attributes.get("gen_ai.tool.call.result")
-    if isinstance(result, dict):
-        data = result.get("data") if result.get("type") == "tool" else result
-        if isinstance(data, dict) and "tool_call_id" in data:
-            identities.append(data["tool_call_id"])
+    identities = recorded_tool_ids(span["attributes"])
     if identities and all(
         isinstance(v, str) and v and v == identities[0] for v in identities
     ):

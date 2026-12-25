@@ -16,7 +16,7 @@ from typing import Any
 
 from ._json_values import FrozenMap
 from ._run_name import validate_run_name
-from .capture_backend import ANTHROPIC_NATIVE_SCOPE, validate_backend
+from .capture_backend import validate_backend
 from .capture_block import CAPTURE_BLOCKED, require_capture_allowed
 from .capture_instrumentation import capture_instrumentation, validate_framework
 from .capture_privacy import redact_capture_json
@@ -442,18 +442,7 @@ class CaptureSession:
                 redact_sensitive=False,
                 mask_spans=self._mask_spans,
             )
-        if self._instrumentation.get("framework") == "anthropic" and (
-            self._instrumentation.get("status") in {"kuma_enabled", "kuma_reused"}
-        ):
-            # anthropic>=2 also traces each call itself, as a child of the
-            # owned hook's span; keep one span per model call.
-            self._observation._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
-        if self._instrumentation["status"] in {"kuma_enabled", "kuma_reused"}:
-            from .capture_v2.trace_mapping.normalize import span_projector
-
-            self._observation._project_span = span_projector(
-                self._instrumentation["framework"]
-            )
+        self._observation._configure_instrumentation(self._instrumentation)
         self._observation.__enter__()
         if self._registration:
             try:

@@ -148,25 +148,6 @@ def _parent(session: Any) -> Any:
     return None
 
 
-# A framework adapter binds only the exact callable it is dispatching.
-# Matching the current pending span also excludes other observations and runs.
-_FRAMEWORK_CALL: ContextVar[tuple[Callable, Any, str] | None] = ContextVar(
-    "kuma_framework_tool_call", default=None
-)
-
-
-def _resolve_tool_call_id(wrapper: Callable, parent: Any) -> tuple[str, bool]:
-    """Return the call ID and whether the active framework span already owns it."""
-    dispatch = _FRAMEWORK_CALL.get()
-    if dispatch is not None:
-        function, span_context, call_id = dispatch
-        if function is wrapper and parent == span_context:
-            # Consume once. A recursive invocation is a new execution.
-            _FRAMEWORK_CALL.set(None)
-            return call_id, True
-    return uuid.uuid4().hex, False
-
-
 def _start(
     wrapper: Callable, signature: inspect.Signature, args: tuple, kwargs: dict
 ) -> Any:
@@ -177,11 +158,12 @@ def _start(
     if CAPTURE_BLOCKED.get():
         session._block()
         return None
+    from .capture_tool_bridge import consume_direct_dispatch
+
+    if consume_direct_dispatch(session, wrapper):
+        return None
     name = wrapper.__name__
     parent = _parent(session)
-    call_id, already_recorded = _resolve_tool_call_id(wrapper, parent)
-    if already_recorded:
-        return None
     context = SimpleNamespace(
         trace_id=parent.trace_id if parent else uuid.uuid4().int,
         span_id=uuid.uuid4().int >> 64 or 1,
@@ -189,7 +171,7 @@ def _start(
     attributes = {
         "gen_ai.operation.name": "execute_tool",
         "gen_ai.tool.name": name,
-        "gen_ai.tool.call.id": call_id,
+        "gen_ai.tool.call.id": uuid.uuid4().hex,
     }
     content = os.environ.get(
         "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "SPAN_ONLY"

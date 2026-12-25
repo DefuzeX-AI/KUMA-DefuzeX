@@ -47,6 +47,13 @@ def capture_atif_policy(document, requested: bool | None) -> bool:
     marker = {}
     if isinstance(document, dict):
         extra = document.get("extra")
+        agent = extra.get("kuma_agent_events") if isinstance(extra, dict) else None
+        if (
+            isinstance(agent, dict)
+            and agent.get("schema_version") == "kuma.agent_events.v1"
+            and agent.get("content_privacy") == "raw"
+        ):
+            marker = agent
         capture = extra.get("kuma_capture") if isinstance(extra, dict) else None
         if (
             isinstance(capture, dict)

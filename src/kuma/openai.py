@@ -16,7 +16,7 @@ try:
     from openai import OpenAI as _OpenAI
 except ImportError:
     raise ImportError(
-        "KUMA OpenAI clients require the optional kuma-defuzex[capture-genai-openai] extra"
+        "Install kuma-defuzex[capture-genai-openai] or kuma-defuzex[capture-openai] for OpenInference"
     ) from None
 
 from .capture import CaptureSession, capture

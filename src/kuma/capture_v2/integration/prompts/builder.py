@@ -17,7 +17,6 @@ _CAPTURE = {
     "model_input_missing",
     "events_uninterpreted",
 }
-_LOCATION = re.compile(r"/[a-zA-Z0-9_/.-]{0,240}")
 
 
 def _template(name, schema=None):
@@ -38,9 +37,7 @@ def build_prompt(findings=None):
                 code in _CAPTURE or code.startswith(("tool_", "reply_"))
             ):
                 location = item["location"]
-                selected.setdefault(
-                    code, location if _LOCATION.fullmatch(location) else "/"
-                )
+                selected.setdefault(code, _safe_location(location))
         if not selected:
             return None
         sections.append(
@@ -63,3 +60,44 @@ def build_prompt(findings=None):
         ]
     )
     return "\n\n".join(sections)
+
+
+def _safe_location(location):
+    """Include only SDK coordinates, never caller keys or values."""
+    if (
+        not isinstance(location, str)
+        or len(location) > 240
+        or not location.startswith("/")
+    ):
+        return "/"
+    known = {
+        "events",
+        "observation",
+        "spans",
+        "model_content",
+        "input",
+        "output",
+        "steps",
+        "tool_calls",
+        "tool_content_status",
+        "arguments",
+        "result",
+        "results",
+        "attributes",
+        "status",
+        "capture_summary",
+        "message",
+        "extra",
+        "kuma_capture",
+        "observation_metadata",
+        "source_span",
+        "tool_call_id",
+    }
+    return (
+        location
+        if all(
+            part in known or re.fullmatch(r"[0-9]{1,7}", part)
+            for part in location[1:].split("/")
+        )
+        else "/"
+    )

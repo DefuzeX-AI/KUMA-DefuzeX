@@ -155,11 +155,59 @@ def _tool_result(span, identity):
     result = {"source_call_id": identity, "extra": {"kuma": {"source_span": span}}}
     if "gen_ai.tool.call.result" in attributes:
         value = attributes["gen_ai.tool.call.result"]
+        text = _tool_message_text(span, identity)
+        if text is not None:
+            result["content"] = text
+            result["extra"]["kuma"]["content_representation"] = "tool_message_text"
+            return result
         result["content"] = value if isinstance(value, str) else canonical(value)
         result["extra"]["kuma"]["content_representation"] = (
             "text" if isinstance(value, str) else "canonical_json"
         )
     return result
+
+
+def _tool_message_text(span, identity):
+    """Extract standard callback ToolMessage text, never generic business JSON."""
+    from .evidence.trace_tool_content import callback_tool_message
+
+    data = callback_tool_message(span["attributes"], span.get("operation_source"))
+    if (
+        data is not None
+        and data["tool_call_id"] == identity
+        and isinstance(data.get("content"), str)
+    ):
+        return data["content"]
+    return None
+
+
+def _uses_tool_message_text(steps):
+    """Distinguish projections whose displayed result changed from the legacy wrapper."""
+    return any(
+        result["extra"]["kuma"]["content_representation"] == "tool_message_text"
+        for step in steps
+        for result in step.get("observation", {}).get("results", [])
+        if "content" in result
+    )
+
+
+def _projection_revision(steps, independent, spans):
+    """Keep prior deterministic IDs except for genuinely changed projection rules."""
+    if _uses_tool_message_text(steps):
+        return "task_text_projection_v5"
+    if (
+        independent
+        or any(
+            step.get("tool_calls")
+            or step.get("extra", {}).get("kuma", {}).get("message_representation")
+            == "source_only"
+            for step in steps
+        )
+        or spans
+        != sorted(spans, key=lambda span: (span["start_time_unix_nano"], *_key(span)))
+    ):
+        return "task_text_projection_v4"
+    return "task_text_projection_v2"
 
 
 def _dispatch_step(span, proposals):
@@ -195,9 +243,15 @@ def _step_order(step, order):
     return span["start_time_unix_nano"], order[_key(span)]
 
 
-def _project_tools(spans, steps, unmapped, proposals, execution_status):
+def _project_tools(
+    spans, steps, unmapped, proposals, execution_status, *, explicit_boundary=False
+):
     """Attach proven results or retain standalone dispatches and unresolved records."""
-    if not steps and execution_status not in {"failed", "aborted"}:
+    if (
+        not explicit_boundary
+        and not steps
+        and execution_status not in {"failed", "aborted"}
+    ):
         raise ValidationError(
             "Capture has no recorded model output to assemble; original capture is unchanged"
         )
@@ -208,7 +262,12 @@ def _project_tools(spans, steps, unmapped, proposals, execution_status):
             continue
         if _attach_tool(span, proposals, by_id):
             continue
-        dispatch = _dispatch_step(span, proposals)
+        dispatch = _dispatch_step(
+            span,
+            proposals
+            if not explicit_boundary
+            else proposals.get((_key(span)[0], tool_identity(span)), []),
+        )
         if dispatch is not None:
             steps.append(dispatch)
             independent = True
@@ -217,6 +276,71 @@ def _project_tools(spans, steps, unmapped, proposals, execution_status):
                 {"reason": "tool_association_unavailable", "source_span": span}
             )
     return independent
+
+
+def _recorded_steps(observation, *, explicit_boundary=False):
+    """Share the existing model/tool projector with explicit Agent boundary recordings.
+
+    In explicit-boundary mode an unexecuted proposal remains in its original
+    source span, not an executed ATIF call. Only recorded matching IDs can
+    attach a real execution to a proposal; independent dispatches remain distinct.
+    """
+    spans = sorted(observation["spans"], key=lambda s: s["start_time_unix_nano"])
+    order = {_key(span): index for index, span in enumerate(spans)}
+    observed = {
+        (span["trace_id"], tool_identity(span))
+        for span in spans
+        if span["attributes"].get("gen_ai.operation.name") == "execute_tool"
+    }
+    steps, unmapped, proposals = [], [], {}
+    for span in spans:
+        operation = span["attributes"].get("gen_ai.operation.name")
+        step = _model_step(span) if operation in _MODELS else None
+        if step is not None:
+            if explicit_boundary and "tool_calls" in step:
+                actual = [
+                    p
+                    for p in step["tool_calls"]
+                    if (span["trace_id"], p["tool_call_id"]) in observed
+                ]
+                if actual:
+                    step["tool_calls"] = actual
+                else:
+                    step.pop("tool_calls")
+                    if not step["message"].strip():
+                        unmapped.append(
+                            {
+                                "reason": "unassociated_model_proposal",
+                                "source_span": span,
+                            }
+                        )
+                        continue
+            step["step_id"] = len(steps) + 1
+            steps.append(step)
+            for proposal in step.get("tool_calls", []):
+                proposals.setdefault(
+                    (span["trace_id"], proposal["tool_call_id"]), []
+                ).append((step, proposal))
+        elif operation != "execute_tool":
+            unmapped.append(
+                {
+                    "reason": "model_output_unavailable"
+                    if operation in _MODELS
+                    else "not_model_or_tool_activity",
+                    "source_span": span,
+                }
+            )
+    independent = _project_tools(
+        spans,
+        steps,
+        unmapped,
+        proposals,
+        observation["execution_status"],
+        explicit_boundary=explicit_boundary,
+    )
+    if independent:
+        steps.sort(key=lambda step: _step_order(step, order))
+    return spans, steps, unmapped, independent
 
 
 @capture_operation(LOCAL_WARNING)
@@ -280,37 +404,11 @@ def capture_to_atif(
     source = validate_capture(clean, redact_sensitive=redact_sensitive)
     observation = source["observation"]
     agent = _agent(agent_name, agent_version, redact_sensitive, observation=observation)
-    spans = sorted(observation["spans"], key=lambda s: s["start_time_unix_nano"])
-    order = {_key(span): index for index, span in enumerate(spans)}
-    steps, unmapped, proposals = [], [], {}
-    for span in spans:
-        operation = span["attributes"].get("gen_ai.operation.name")
-        step = _model_step(span) if operation in _MODELS else None
-        if step is not None:
-            step["step_id"] = len(steps) + 1
-            steps.append(step)
-            for proposal in step.get("tool_calls", []):
-                proposals.setdefault(
-                    (span["trace_id"], proposal["tool_call_id"]), []
-                ).append((step, proposal))
-        elif operation != "execute_tool":
-            unmapped.append(
-                {
-                    "reason": "model_output_unavailable"
-                    if operation in _MODELS
-                    else "not_model_or_tool_activity",
-                    "source_span": span,
-                }
-            )
-    independent = _project_tools(
-        spans, steps, unmapped, proposals, observation["execution_status"]
-    )
+    spans, steps, unmapped, independent = _recorded_steps(observation)
     if not steps:
         raise ValidationError(
             "Capture has no recorded model output to assemble; original capture is unchanged"
         )
-    if independent:
-        steps.sort(key=lambda step: _step_order(step, order))
     digest = hashlib.sha256(canonical(source).encode("utf-8")).hexdigest()
     steps.insert(
         0,
@@ -328,19 +426,7 @@ def capture_to_atif(
     )
     for index, step in enumerate(steps, 1):
         step["step_id"] = index
-    projection = (
-        "task_text_projection_v4"
-        if independent
-        or any(
-            step.get("tool_calls")
-            or step.get("extra", {}).get("kuma", {}).get("message_representation")
-            == "source_only"
-            for step in steps
-        )
-        or spans
-        != sorted(spans, key=lambda span: (span["start_time_unix_nano"], *_key(span)))
-        else "task_text_projection_v2"
-    )
+    projection = _projection_revision(steps, independent, spans)
     document_id = hashlib.sha256(
         canonical(["kuma.capture_atif.v1", projection, digest, agent]).encode()
     ).hexdigest()

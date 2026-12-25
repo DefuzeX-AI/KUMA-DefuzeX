@@ -7,8 +7,8 @@ from google.adk import telemetry
 from google.adk.tools.function_tool import FunctionTool
 from opentelemetry import trace
 
-from ....capture import active_capture
 from ....errors import ConfigurationError
+from ....evidence.observation_otel import ACTIVE_OBSERVATION
 from ... import ADK_SCOPE, ADK_VERSION, FUNCTION_STATUS
 from ..base import InstrumentationAdapter
 
@@ -41,11 +41,11 @@ class ADKInstrumentor:
 
         @wraps(original)
         async def dispatch(tool, target, args_to_call):
-            session = active_capture()
+            session = ACTIVE_OBSERVATION.get()
             if (
                 target is not tool.func
                 or session is None
-                or session._instrumentation["framework"] != "google_adk"
+                or session._owned_framework != "google_adk"
             ):
                 return await original(tool, target, args_to_call)
             span = trace.get_current_span()

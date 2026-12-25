@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from contextvars import ContextVar
+from threading import RLock
 from typing import Any
+from weakref import WeakValueDictionary
 
 _CURRENT: ContextVar[Any] = ContextVar("kuma_langchain_source", default=None)
 _UNBOUND = object()
@@ -18,6 +21,44 @@ _VENDOR = {
     "CHAIN": "invoke_workflow",
     "AGENT": "invoke_agent",
 }
+
+
+def _track_structured_tool_inputs(tracer):
+    """Remember weak references to runs with actual structured callback inputs."""
+    structured_runs = WeakValueDictionary()
+    lock = RLock()
+    start = getattr(tracer, "on_tool_start", None)
+
+    def tool_start(*args, **kwargs):
+        """Mark only real structured inputs, never the vendor's input-string fallback."""
+        run = start(*args, **kwargs)
+        if type(kwargs.get("inputs")) is dict:
+            with lock:
+                if len(structured_runs) < 10_000:
+                    with suppress(TypeError):
+                        structured_runs[run.id] = run
+        return run
+
+    def take(run):
+        """Return verified inputs only for the exact callback run, with no retained copy."""
+        with lock:
+            verified = structured_runs.pop(run.id, None) is run
+        return run.inputs if verified and type(run.inputs) is dict else None
+
+    if callable(start):
+        tracer.on_tool_start = tool_start
+    return take
+
+
+def _project_tool_arguments(result, current):
+    """Use actual structured callback authority instead of a collapsed vendor alias."""
+    if (
+        len(current) == 4
+        and result.get("gen_ai.operation.name") == "execute_tool"
+        and "gen_ai.tool.call.arguments" not in result
+    ):
+        result.pop("input.value", None)
+        result["gen_ai.tool.call.arguments"] = current[3]
 
 
 def attach_langchain_source(instrumentor: Any) -> None:
@@ -36,8 +77,9 @@ def attach_langchain_source(instrumentor: Any) -> None:
         Missing lookup identity instead marks a window-level unknown-type gap;
         no per-span provenance or model identity is fabricated.
     Security/Privacy:
-        Only closed type labels and numeric span identity enter the context.
-        This is observation provenance, not authenticated proof of execution.
+        Closed type labels, span identity and same-run observed structured tool
+        inputs enter the context only until the original end callback returns.
+        The mapper applies the existing body privacy and size policy.
     """
     tracer = getattr(instrumentor, "_tracer", None)
     original = getattr(tracer, "_end_trace", None)
@@ -46,6 +88,7 @@ def attach_langchain_source(instrumentor: Any) -> None:
         raise ValueError("LangChain callback source unavailable")
     if getattr(original, "_kuma_source_wrapper", None) is _WRAPPER:
         return
+    take_inputs = _track_structured_tool_inputs(tracer)
 
     def end(run: Any) -> Any:
         """Scope provenance to the original synchronous same-run span finalization."""
@@ -59,6 +102,8 @@ def attach_langchain_source(instrumentor: Any) -> None:
                 context.span_id,
                 run_type if type(run_type) is str and run_type in _TYPES else "unknown",
             )
+            if run_type == "tool" and (inputs := take_inputs(run)) is not None:
+                source = (*source, inputs)
         except Exception:
             pass  # Mark a window-level gap; never guess which span belongs to this run.
         token = _CURRENT.set(source)
@@ -72,7 +117,7 @@ def attach_langchain_source(instrumentor: Any) -> None:
 
 
 def project_source(
-    span: Any, attributes: Mapping[str, Any]
+    span: Any, attributes: Mapping[str, Any], *, include_tool_arguments: bool = False
 ) -> tuple[Any, dict[str, str] | None, set[str]]:
     """Project same-callback identity into detached KUMA attributes and provenance.
 
@@ -111,6 +156,7 @@ def project_source(
         reasons.add("trace_operation_type_unknown")
     if expected is not None and _VENDOR.get(source["openinference_kind"]) != expected:
         reasons.add("trace_operation_type_conflict")
+    _project_tool_arguments(result, current if include_tool_arguments else current[:3])
     return result, source, reasons
 
 

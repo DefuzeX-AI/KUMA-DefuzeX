@@ -8,7 +8,7 @@ from agents.tracing import add_trace_processor, get_current_span
 from opentelemetry.instrumentation.genai import openai_agents as upstream
 from opentelemetry.util.genai.invocation import ToolInvocation
 
-from ....capture import active_capture
+from ....evidence.observation_otel import ACTIVE_OBSERVATION
 from ... import FUNCTION_STATUS, OPENAI_AGENTS_SCOPE
 from ..base import InstrumentationAdapter
 from ..handler import OwnedTelemetryHandler
@@ -17,8 +17,8 @@ from ..handler import OwnedTelemetryHandler
 class _Processor(upstream.GenAITracingProcessor):
     def on_function_tool_call_id(self, span, call_id):
         # The ID notification precedes approval. It identifies a request only.
-        session = active_capture()
-        if session is None or session._instrumentation["framework"] != "openai_agents":
+        session = ACTIVE_OBSERVATION.get()
+        if session is None or session._owned_framework != "openai_agents":
             return
         invocation = self._invocations.get(span)
         if isinstance(invocation, ToolInvocation) and invocation.should_capture_content:
@@ -44,11 +44,8 @@ class OwnedAgentsInstrumentor(upstream.OpenAIAgentsInstrumentor):
 
         @wraps(original)
         async def dispatch(*args, **kw):
-            session = active_capture()
-            if (
-                session is None
-                or session._instrumentation["framework"] != "openai_agents"
-            ):
+            session = ACTIVE_OBSERVATION.get()
+            if session is None or session._owned_framework != "openai_agents":
                 return await original(*args, **kw)
             span = get_current_span()
             invocation = processor._invocations.get(span) if span is not None else None

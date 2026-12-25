@@ -25,6 +25,24 @@ CaseGen 与 Official Case/Run Judge 是独立路径、单独计费——不是�
 KUMA 不负责运行被测 Agent。它在可观测之上：用标注与性能反馈帮助你改进下一轮运行。
 它不是安全套件，也不是 Langfuse 的替代品。
 
+## Python Agent 加一个装饰器
+
+```python
+import kuma
+
+@kuma.agent
+def answer(question: str) -> str:
+    return question.upper()
+
+print(answer("hello"))
+atif = answer.last_atif()
+```
+
+仅在本地记录，无需密钥，不自动上传。原生 OpenAI 调用请安装
+`pip install "kuma-defuzex[capture-genai-openai]"`，保留原有
+`from openai import OpenAI`。见[接入指南](docs/custom-agent.zh-CN.md#one-decorator-agent)。
+其他语言或需要显式记录多轮时，使用 [AgentTrace 与跨语言 JSON 事件规范](docs/custom-agent.zh-CN.md#framework-free-agent-events)。
+
 ## 集成一览
 
 | 要包住或上传的内容 | 从这里开始 |

@@ -6,6 +6,24 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.9 release notes
+
+- Thanks to YaoAnthony for [#205](https://github.com/DefuzeX-AI/KUMA-DefuzeX/pull/205)
+  and [#206](https://github.com/DefuzeX-AI/KUMA-DefuzeX/pull/206). Named
+  frameworks prefer GenAI for new installs. OpenInference-only installations
+  remain usable. See [trusted integrations and offline repair](genai-capture.md).
+
+- Add `@kuma.agent` for ordinary sync and async Python functions. It checks
+  local evidence automatically. Read `last_trace()` or `last_atif()` in the
+  calling task. Original text stays in memory. No automatic upload or Judge.
+- Keep native OpenAI clients with the optional `capture-openai` extra. Actual
+  `@kuma.tool` dispatches retain results across ordinary thread-pool submissions.
+  Join workers before returning. Detached execution can be invisible.
+- Use `AgentTrace` or portable `kuma.agent_events.v1` for explicit multi-turn
+  workflows. Existing capture APIs remain available. Framework callbacks retain
+  tool evidence and genuine model text even when a model name is unavailable.
+  See the [custom Agent guide](custom-agent.md#one-decorator-agent).
+
 ## 0.11.8 release notes
 
 - ATIF chat messages contain observed text only. Pure tool calls have empty

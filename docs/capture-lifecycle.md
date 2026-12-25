@@ -295,6 +295,14 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   Standard AIMessage response/usage metadata and empty invalid-call lists do not
   obstruct recorded text. Nonempty invalid-call lists remain unresolved. Actual
   ToolMessage result IDs are recognized; conflicting explicit IDs fail local checks.
+  KUMA-owned framework callbacks preserve actual structured tool inputs and
+  completion outcomes. A standalone dispatch without a provider call ID uses a
+  local execution ID derived from its recorded trace/span IDs, never a guessed
+  proposal ID. Verified ToolMessage text becomes the displayed result while the
+  underlying structured evidence remains in `extra`. The exact same decorated
+  callable dispatched by an owned supported tool hook is recorded once; distinct
+  calls, unknown custom dispatchers, and nested tool execution are not merged.
+  A missing request-model name does not suppress genuine recorded model content.
 - Empty captures without projectable activity fail safely rather than invent an
   empty step. Actual standalone tool dispatches retain their call IDs and observed
   results; they are not model proposals. Completed captures without a real final

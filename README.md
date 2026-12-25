@@ -28,6 +28,24 @@ required for trajectory observation and review. KUMA does not run your Agent.
 It sits above observability: annotation and performance feedback that help you
 improve the next run. It is not a security suite and not a Langfuse replacement.
 
+## One decorator for a Python Agent
+
+```python
+import kuma
+
+@kuma.agent
+def answer(question: str) -> str:
+    return question.upper()
+
+print(answer("hello"))
+atif = answer.last_atif()
+```
+
+Local evidence only, with no key or automatic upload. For native OpenAI calls,
+install `pip install "kuma-defuzex[capture-genai-openai]"` and keep the original
+`from openai import OpenAI` calls. See the [Agent integration guide](docs/custom-agent.md#one-decorator-agent).
+For other languages and explicit multi-turn loops, use [AgentTrace and portable JSON events](docs/custom-agent.md#framework-free-agent-events).
+
 ## Integrations
 
 | You wrap or upload | Start here |

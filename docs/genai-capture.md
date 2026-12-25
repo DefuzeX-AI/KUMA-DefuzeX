@@ -1,12 +1,43 @@
 # GenAI capture and OpenInference compatibility
 
+## Trusted local integrations and offline repair
+
+Start with [the Agent decorator](custom-agent.md#one-decorator-agent) or a
+built-in adapter. Use a local integration only to fill a verified gap.
+
+```python
+from kuma.capture_v2.integration import IntegrationService
+
+instructions = IntegrationService.initialize()
+# Given a saved capture dictionary and a reviewed local directory:
+report = IntegrationService.validate(document, integration=directory)
+if report["findings"]:
+    print(report.get("repair_prompt", "Inspect the local findings."))
+```
+
+The v1 manifest names optional mapping JSON, tool definitions and Python
+instrumentation. Offline replay reads declared JSON only. It does not import
+the plugin, call an Agent, upload or run Judge. A mapping cannot recover
+omitted evidence. For new recording, use
+`kuma.capture(task, integration=directory, persist="local")` **only with trusted
+code**. That explicitly runs the manifest's Python plugin with your privileges.
+Review the plugin and its dependencies first. No discovery or sandbox is provided.
+Declare only capabilities missing from the selected adapter. Recheck actual
+arguments, results, failures and call IDs against the execution before sharing.
+To retry an authorized upload using the same JSON mapping, pass the same
+`integration=directory` to `kuma.upload_capture`. Existing consent rules apply.
+
+## Choose a backend
+
 Supported GenAI
 integrations are OpenAI, OpenAI Agents SDK, Google ADK, LangChain, LangGraph and the bounded Anthropic Messages
-integration described below. These integrations are available in the 0.11 series.
+integration described below. OpenAI Agents SDK and Google ADK require their
+own optional extras in 0.11.9.
 
 Install the matching `capture-genai-openai`, `capture-genai-langchain` or
 `capture-genai-langgraph` extra, or `capture-genai-anthropic` for Anthropic. These pin OpenTelemetry GenAI instrumentors
-and utilities to 1.3b0. A named framework now uses GenAI by default.
+and utilities to 1.3b0. New selections prefer GenAI. KUMA reuses owned hooks
+and retains OpenInference when only that backend is installed.
 For OpenInference, keep the matching `capture-openai`, `capture-langchain` or
 `capture-langgraph` extra and pass `instrumentation_backend="openinference"`
 to `capture`, `instrument` or the OpenAI client's `capture`. No backend is
@@ -35,7 +66,7 @@ work. No constructor, import or backend selection starts an Agent or Judge.
 
 `instrument("openai", instrumentation_backend="genai")` selects a reusable
 process hook for later capture scopes. An explicit backend selects that backend;
-omission inherits an existing selection or defaults to GenAI for a named framework.
+omission follows the selection and installed-backend rules above.
 Explicit `framework="existing"`, or an explicit provider without a framework,
 keeps application-owned wiring. `existing` rejects an explicit backend selector.
 `instrument(False)` only clears the future selection, not installed hooks.
@@ -124,7 +155,7 @@ already owns the agent, model client and provider. To keep an experiment local,
 use a local endpoint and configure framework exporters separately. KUMA does not
 replace application processors or turn off the Agents SDK's default cloud exporter.
 
-| Install extra | Capture framework | Tested boundary |
+| Install extra | Capture framework | Adapter target |
 | --- | --- | --- |
 | `capture-genai-openai-agents` | `openai_agents` | openai-agents 0.29.0, OpenAI Chat Completions, OTel GenAI 1.3b0 |
 | `capture-genai-google-adk` | `google_adk` | google-adk 2.17.1, telemetry schema 2, FunctionTool |
@@ -227,7 +258,7 @@ requires acknowledged user_rules_v1 consent; installing the extra grants nothing
 ## Local graph budget note (0.11.3)
 
 Observation collection prioritizes model/tool evidence over repeated chain state
-within the unchanged 5 MiB cap. Named frameworks default to GenAI. GenAI cannot
+within the unchanged 5 MiB cap. GenAI cannot
 prove that uninstrumented model calls did not occur. Compare retained counts and
 body statuses with actual execution. See [budgeting large graphs](observation.md#budgeting-large-graphs-0113)
 for the separate 4 MiB prepared-bundle limit and 3 MiB collection headroom.

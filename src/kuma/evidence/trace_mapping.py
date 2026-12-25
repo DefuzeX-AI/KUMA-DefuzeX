@@ -19,7 +19,10 @@ from .trace_semantics import observed_operation, semantic_key
 from .trace_tool_content import (
     TOOL_CONTENT_KEYS,
     TOOL_METADATA_KEYS,
+    callback_tool_message,
+    execution_id,
     normalize_tool_content,
+    recorded_tool_ids,
 )
 
 if TYPE_CHECKING:
@@ -743,6 +746,32 @@ def _native_completion_reasons(attributes: Mapping, scope: Mapping) -> set[str]:
     )
 
 
+def _ensure_dispatch_id(
+    mapped, attributes, original, source, tool_status, limits, rich_capture
+):
+    """Assign a local identity only to a newly observed owned tool dispatch.
+
+    Explicit IDs, gaps that might hide IDs, and classic Run evidence retain
+    their original meaning. The new scalar must fit the caller's limits.
+    """
+    mapped["tool_content_status"] = tool_status
+    message = callback_tool_message(attributes, source) if rich_capture else None
+    if message is not None and message["status"] == "error":
+        mapped["status"] = "error"
+    if (
+        rich_capture
+        and source is not None
+        and source["run_type"] == "tool"
+        and "gen_ai.tool.call.id" not in original
+        and not recorded_tool_ids(attributes)
+        and tool_status["result"] in {"present", "not_recorded"}
+        and len(attributes) < limits.max_attributes
+    ):
+        identity = execution_id(mapped["trace_id"], mapped["span_id"])
+        if len(identity) <= limits.max_text_length:
+            attributes["gen_ai.tool.call.id"] = identity
+
+
 def map_span(
     span: Any,
     limits: TraceEvidenceLimits,
@@ -780,7 +809,7 @@ def map_span(
     from ..capture_source import project_source
 
     span_attributes, operation_source, source_reasons = project_source(
-        span, span_attributes
+        span, span_attributes, include_tool_arguments=rich_capture
     )
     if operation_source is not None:
         mapped["operation_source"] = operation_source
@@ -811,7 +840,15 @@ def map_span(
         dropped += model_drops
         reasons.update(model_reasons)
     if tool_status is not None:
-        mapped["tool_content_status"] = tool_status
+        _ensure_dispatch_id(
+            mapped,
+            attributes,
+            span_attributes,
+            operation_source,
+            tool_status,
+            limits,
+            rich_capture,
+        )
         if "not_recorded" in tool_status.values():
             reasons.add("trace_tool_content_not_recorded")
     event_source, event_field_reasons = _optional_span_field(

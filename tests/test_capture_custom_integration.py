@@ -211,6 +211,11 @@ class IntegrationTests(IntegrationFixture):
         )
         self.assertIn("tool_status_unknown", text)
         self.assertNotIn("doSomethingPrivate", text)
+        self.assertIn("/events/0", text)
+        text = IntegrationService.initialize(
+            [{"code": "tool_status_unknown", "location": "/events/privateCanary"}]
+        )
+        self.assertNotIn("privateCanary", text)
 
 
 @unittest.skipUnless(

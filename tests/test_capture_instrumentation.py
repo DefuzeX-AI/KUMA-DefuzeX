@@ -27,6 +27,27 @@ def installed(module):
 
 
 class FactoryTests(unittest.TestCase):
+    def test_legacy_and_genai_distributions_share_one_selection(self):
+        from importlib.metadata import PackageNotFoundError
+
+        with (
+            patch.object(wiring, "_OWNED", {}),
+            patch.object(wiring, "version") as version,
+        ):
+            self.assertEqual(wiring.default_backend("anthropic"), "genai")
+            version.assert_not_called()
+            version.return_value = "1.3b0"
+            self.assertEqual(wiring.default_backend("openai"), "genai")
+            version.side_effect = [PackageNotFoundError(), "0.1.76"]
+            self.assertEqual(wiring.default_backend("langgraph"), "openinference")
+            version.side_effect = PackageNotFoundError()
+            self.assertEqual(wiring.default_backend("langchain"), "genai")
+            legacy = Mock(is_instrumented_by_opentelemetry=False)
+            wiring._OWNED["langchain"] = (object(), legacy)
+            self.assertEqual(wiring.default_backend("langchain"), "genai")
+            legacy.is_instrumented_by_opentelemetry = True
+            self.assertEqual(wiring.default_backend("langgraph"), "openinference")
+
     def test_lazy_registration_and_errors(self):
         factory = InstrumentationFactory()
         build = Mock()
@@ -50,7 +71,7 @@ class FactoryTests(unittest.TestCase):
             ),
             self.assertRaises(kuma.ConfigurationError) as exc,
         ):
-            wiring.prepare_instrumentation("openai", None)
+            wiring.prepare_instrumentation("openai", None, "genai")
         self.assertIn("capture-genai-openai", str(exc.exception))
         self.assertIsNone(exc.exception.__context__)
         self.assertNotIn("sensitive", str(exc.exception))
@@ -492,9 +513,11 @@ class LangGraphTests(unittest.TestCase):
         spans = session.export()["observation"]["spans"]
         self.assertEqual(len(spans), 3)
         attrs = [s["attributes"] for s in spans]
+        (standalone,) = [a[CALL] for a in attrs if STATUS not in a]
+        self.assertTrue(standalone.startswith("kuma-execution:"))
         self.assertEqual(
             {a.get(CALL): a.get(STATUS) for a in attrs},
-            {"1": "success", "-1": "error", None: None},
+            {"1": "success", "-1": "error", standalone: None},
         )
 
 

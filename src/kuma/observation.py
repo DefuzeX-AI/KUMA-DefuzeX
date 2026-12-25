@@ -99,6 +99,8 @@ class ObservationSession:
         }
         self._provider = tracer_provider
         self._processor = None
+        self._agent_boundary_complete = False
+        self._owned_framework = None
         self._buffer = ObservationBuffer(
             chosen,
             redact_sensitive=self._redact_sensitive,
@@ -112,6 +114,18 @@ class ObservationSession:
         self._token = None
         self._started = 0.0
         self._result: dict[str, Any] | None = None
+
+    def _configure_instrumentation(self, integration):
+        """Bind owned projections identically for Agent and capture entry points."""
+        if integration["status"] not in {"kuma_enabled", "kuma_reused"}:
+            return
+        from .capture_backend import ANTHROPIC_NATIVE_SCOPE
+        from .capture_v2.trace_mapping.normalize import span_projector
+
+        self._owned_framework = integration["framework"]
+        self._project_span = span_projector(self._owned_framework)
+        if self._owned_framework == "anthropic":
+            self._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
 
     def __enter__(self) -> ObservationSession:
         """Start one context-local capture window without altering global providers.
@@ -196,8 +210,16 @@ class ObservationSession:
             # Warning filters/handlers cannot replace the Agent outcome; the
             # export retains its existing gap status even if display fails.
             with suppress(Exception):
+                boundary_only = (
+                    self._agent_boundary_complete
+                    and exc_type is None
+                    and result["dropped_count"] == 0
+                    and set(result["reasons"]) <= {"trace_capture_failed"}
+                )
                 warnings.warn(
-                    "KUMA captured no completed spans. Check instrumentation and use "
+                    "KUMA recorded the Agent input and reply; no intermediate model or tool spans were observed."
+                    if boundary_only
+                    else "KUMA captured no completed spans. Check instrumentation and use "
                     "session.bind(worker) for worker threads or server callbacks; "
                     "join workers before leaving the session. Saved data does not "
                     "prove capture succeeded; inspect capture_status and reasons.",

@@ -105,7 +105,11 @@ def normalize_trace(
             continue
         if outcomes:
             pair = outcomes.get((span.get("trace_id"), span.get("span_id")))
-            if pair and pair[0] == span["attributes"]:
+            from ..._json_values import canonical_text
+
+            if pair and canonical_text(pair[0], ascii=True) == canonical_text(
+                span["attributes"], ascii=True
+            ):
                 reported = resolve_tool_outcome(reported.value, pair[1])
         if reported is not ToolOutcome.UNKNOWN:
             key = span["trace_id"], span["span_id"]

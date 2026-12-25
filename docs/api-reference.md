@@ -1,5 +1,38 @@
 # KUMA Python API reference
 
+## Agent decorator
+
+`@kuma.agent` accepts sync/async functions with real input and returned text.
+Optional keyword settings: `framework="auto"`, `instrumentation_backend=None`,
+`tracer_provider=None`, `input_parameter=None`, `agent_name=None`,
+`agent_version=None`, `mask_spans=None`. Use both identity fields together.
+`last_trace()` returns detached source; `last_atif(redact_sensitive=False)`
+locally validates and converts it. See [the integration guide](custom-agent.md#one-decorator-agent).
+
+## Framework-free Agent recording
+
+See [the executable guide and portable JSON contract](custom-agent.md#framework-free-agent-events).
+`AgentTrace(task=None, *, agent_name, agent_version, **context)` is an in-memory
+recorder. The Agent identity is required; the task defaults to the first real
+user message. Context accepts `sample`, `tools`, `limitations`, `session_id`,
+`trajectory_id`, `extra`. All methods only record supplied facts.
+
+| Method | Arguments and result |
+| --- | --- |
+| `user`, `assistant`, `system` | Actual `message: str` plus optional native event metadata. Return `None`. |
+| `tool_call` | Actual `tool: str`, `arguments: dict`, optional `tool_call_id`, `turn_id`, `request_id`. Returns the exact dispatch ID; omission allocates a local ID. |
+| `tool_result` | Returned `tool_call_id`, required strict `ok: bool`, optional `result` (omitted by default), `error_code`, `output_excerpt`. Returns `None`; unknown or ambiguous call fails. |
+| `finish` | Optional actual `terminal_state` (`COMPLETED` or `FAILED`), optional `terminal_error_code`, `turn_id`. Returns `None`; no terminal is inferred. |
+| `record` | Actual native `event: dict` with optional recorded context. Returns `None`. |
+| `export` | No arguments; returns detached `kuma.agent_events.v1` JSON. |
+| `to_atif`, `agent_events_to_atif` | `to_atif(*, redact_sensitive=True)` uses this trace; the function takes portable `document: dict` and the same keyword. Return checked standard ATIF. `False` explicitly permits raw local preservation with warning. |
+
+Invalid input or missing evidence raises safe `ValidationError`. Both conversion
+and `kuma check-trace` use the same local checker. Existing finite-JSON size and
+depth bounds apply. No recording, conversion or export performs a network
+operation or authorizes remote upload; use `TrajectoryClient.upload_atif` with
+caller-reviewed requirements for an intentional import.
+
 ## Recommended trajectory review
 
 **KUMA 0.9.0 interface; not available in 0.8.x.** New callers use

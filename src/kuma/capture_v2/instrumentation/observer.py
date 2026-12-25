@@ -41,11 +41,12 @@ class InvocationContext:
             )
             self._binding.__enter__()
             if self.dispatch:
-                from ..._tool import _FRAMEWORK_CALL
+                from ...capture_tool_bridge import _DIRECT
 
-                function, call_id = self.dispatch
-                self._dispatch_token = _FRAMEWORK_CALL.set(
-                    (function, self.span.get_span_context(), call_id)
+                function, _ = self.dispatch
+                ctx = self.span.get_span_context()
+                self._dispatch_token = _DIRECT.set(
+                    (self.observer._session, function, (ctx.trace_id, ctx.span_id))
                 )
         return self
 
@@ -55,9 +56,9 @@ class InvocationContext:
                 self._finish("ERROR" if exc_type else "UNSET")
         finally:
             if self._dispatch_token is not None:
-                from ..._tool import _FRAMEWORK_CALL
+                from ...capture_tool_bridge import _DIRECT
 
-                _FRAMEWORK_CALL.reset(self._dispatch_token)
+                _DIRECT.reset(self._dispatch_token)
             if self._binding is not None:
                 self._binding.__exit__(exc_type, exc, tb)
 

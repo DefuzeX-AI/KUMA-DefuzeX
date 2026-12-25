@@ -184,10 +184,9 @@ def _model(span, attrs):
     for direction in ("input", "output"):
         field = content[direction]
         if field["status"] == "present":
-            if (
-                previous[direction]["status"] != "not_recorded"
-                and previous[direction] != field
-            ):
+            if previous[direction]["status"] != "not_recorded" and canonical_text(
+                previous[direction], ascii=True
+            ) != canonical_text(field, ascii=True):
                 raise ConfigurationError("Cannot replace recorded model content")
             previous[direction] = field
             attrs.pop(f"gen_ai.{direction}.messages", None)

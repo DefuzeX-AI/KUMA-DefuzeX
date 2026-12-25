@@ -1,5 +1,33 @@
 # KUMA Python API reference
 
+## Agent 装饰器
+
+`@kuma.agent` 支持普通同步/异步文本函数。可选关键字：
+`framework="auto"`、`instrumentation_backend=None`、`tracer_provider=None`、
+`input_parameter=None`、`agent_name=None`、`agent_version=None`、`mask_spans=None`。
+身份字段同时设置。`last_trace()` 返回独立源记录；
+`last_atif(redact_sensitive=False)` 在本地校验并转换。见[接入指南](custom-agent.zh-CN.md#one-decorator-agent)。
+
+## 自研 Agent 无框架记录接口
+
+见[完整示例及跨语言 JSON](custom-agent.zh-CN.md#framework-free-agent-events)。
+`AgentTrace(task=None, *, agent_name, agent_version, **context)` 是本地内存记录器。
+Agent 名称和版本必填；task 省略时使用实际第一条用户消息。可选上下文见中英文接入指南。
+
+| 方法 | 参数与结果 |
+| --- | --- |
+| `user`, `assistant`, `system` | 实际 `message: str` 和可选原生事件元数据，返回 `None`。 |
+| `tool_call` | 实际 `tool: str`、`arguments: dict`，可选 `tool_call_id`、`turn_id`、`request_id`。返回调用 ID；未提供时分配本地 ID。 |
+| `tool_result` | 上述 `tool_call_id`、必填严格布尔 `ok`、可选 `result`（默认缺省）、`error_code`、`output_excerpt`，返回 `None`。未知或冲突 ID 拒绝。 |
+| `finish` | 可选的实际终态记录；`terminal_state` 为 `COMPLETED` 或 `FAILED`，可选 `terminal_error_code`、`turn_id`；返回 `None`。 |
+| `record` | 实际原生 `event: dict`，返回 `None`。 |
+| `export` | 无参数，返回独立的 `kuma.agent_events.v1` JSON。 |
+| `to_atif`, `agent_events_to_atif` | 前者 `to_atif(*, redact_sensitive=True)` 使用当前记录；后者接收 `document: dict` 及相同关键字参数。返回检查过的标准 ATIF。`False` 明确选择本地原文并警告。 |
+
+无效输入或证据缺口抛出安全 `ValidationError`，转换与 `kuma check-trace` 共用本地检查，
+适用原有限制。记录、转换和导出均不联网、不授权远端上传；需要导入时使用已有
+`TrajectoryClient.upload_atif` 和实际审核过的 requirements。
+
 ## Recommended trajectory review
 
 **KUMA 0.9.0 interface; not available in 0.8.x.** New callers use

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import threading
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from .capture_backend import (
@@ -86,6 +87,10 @@ def _prepare_owned_source(key: str, instrumentor: Any) -> None:
         from .capture_source import attach_langchain_source
 
         attach_langchain_source(instrumentor)
+    if key in {"langchain", "genai:langchain"}:
+        from .capture_tool_bridge import attach_owned_tool_bridge
+
+        attach_owned_tool_bridge()
 
 
 def validate_framework(framework: str) -> None:
@@ -97,6 +102,27 @@ def validate_framework(framework: str) -> None:
             "Choose existing or a supported framework: "
             + ", ".join(DEFAULT_FACTORY.frameworks())
         )
+
+
+def default_backend(framework):
+    """Reuse an active owned hook; retain an OpenInference-only installation."""
+    if framework not in _LEGACY_HOOKS:
+        return "genai"
+    family, _ = _LEGACY_HOOKS[framework]
+    with _LOCK:
+        for backend, key in (("genai", "genai:" + family), ("openinference", family)):
+            owned = _OWNED.get(key)
+            if owned and owned[1].is_instrumented_by_opentelemetry:
+                return backend
+    try:
+        version("opentelemetry-instrumentation-genai-" + family)
+    except PackageNotFoundError:
+        try:
+            version("openinference-instrumentation-" + family)
+        except PackageNotFoundError:
+            return "genai"
+        return "openinference"
+    return "genai"
 
 
 def prepare_instrumentation(
@@ -130,7 +156,7 @@ def prepare_instrumentation(
     validate_backend(instrumentation_backend, framework)
     if framework == "existing":
         return provider, {"framework": framework, "status": "application_owned"}
-    backend = instrumentation_backend or "genai"
+    backend = instrumentation_backend or default_backend(framework)
     if backend == "openinference" and framework not in _LEGACY_HOOKS:
         raise ConfigurationError(
             f"{framework.capitalize()} capture requires instrumentation_backend=genai"

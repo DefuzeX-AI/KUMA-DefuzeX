@@ -4,54 +4,32 @@
 
 """KUMA-owned langchain installation; reuse upstream parsers and cleanup unchanged."""
 
-from contextlib import contextmanager
-from functools import wraps
 from typing import Any
 
 from langchain_core.messages import ToolMessage
 from opentelemetry.instrumentation.genai import langchain as upstream
-from opentelemetry.instrumentation.genai.langchain.callback_handler import (
-    _conversation_id,
-)
-from opentelemetry.instrumentation.genai.langchain.utils import (
-    normalize_provider,
-    to_input_messages,
-)
+from opentelemetry.instrumentation.genai.langchain import callback_handler
+from opentelemetry.trace import StatusCode
 from opentelemetry.util.genai.invocation import LocalAgentInvocation, ToolInvocation
 
-from ...._tool import _FRAMEWORK_CALL
-from ....capture import active_capture
+from ....evidence.trace_tool_content import execution_id
 from ... import AGENT_VERSION, LANGCHAIN_TOOL_STATUS, agent_label
 from ..base import InstrumentationAdapter
 from ..handler import OwnedTelemetryHandler
 
 
-def _capturing() -> bool:
-    """The installed hook is process-wide. Limit additions to its own captures."""
-    session = active_capture()
-    return (
-        session is not None
-        and session._instrumentation["framework"] in {"langchain", "langgraph"}
-        and session._instrumentation["status"] in {"kuma_enabled", "kuma_reused"}
-    )
+class OwnedCallbackHandler(upstream.OpenTelemetryLangChainCallbackHandler):
+    """Retain explicit observed tool completion and identity before vendor finalization."""
 
-
-def _adapt_callbacks(handler, invocations, telemetry) -> None:
-    """Extend only the installed 1.3b0 instance. Keep its parser and run lifecycle."""
-    start_chain = handler.on_chain_start
-    start_chat = handler.on_chat_model_start
-    end_tool = handler.on_tool_end
-
-    @wraps(start_chain)
-    def chain(serialized, inputs, *, run_id, parent_run_id=None, **kwargs):
-        result = start_chain(
+    def on_chain_start(
+        self, serialized, inputs, *, run_id, parent_run_id=None, **kwargs
+    ):
+        result = super().on_chain_start(
             serialized, inputs, run_id=run_id, parent_run_id=parent_run_id, **kwargs
         )
-        # The upstream handler decides whether this run is an agent or workflow.
-        # Root metadata can propagate into subgraphs. Never assign it to children.
         metadata = kwargs.get("metadata")
-        if parent_run_id is None and isinstance(metadata, dict) and _capturing():
-            invocation = invocations.get_invocation(run_id)
+        if parent_run_id is None and isinstance(metadata, dict):
+            invocation = self._invocation_manager.get_invocation(run_id)
             if isinstance(invocation, LocalAgentInvocation) and invocation.agent_name:
                 version = agent_label(
                     metadata.get(AGENT_VERSION, metadata.get("agent_version"))
@@ -63,98 +41,78 @@ def _adapt_callbacks(handler, invocations, telemetry) -> None:
                     invocation.attributes.setdefault(AGENT_VERSION, version)
         return result
 
-    @wraps(start_chat)
-    def start(serialized, messages, *, run_id, parent_run_id=None, **kwargs):
-        start_chat(
-            serialized, messages, run_id=run_id, parent_run_id=parent_run_id, **kwargs
+    def on_chat_model_start(
+        self,
+        serialized,
+        messages,
+        *,
+        run_id,
+        parent_run_id=None,
+        metadata=None,
+        **kwargs,
+    ):
+        """Retain actual chat callbacks when optional request-model identity is absent."""
+        super().on_chat_model_start(
+            serialized,
+            messages,
+            run_id=run_id,
+            parent_run_id=parent_run_id,
+            metadata=metadata,
+            **kwargs,
         )
-        # The pinned callback returns without registering the run when the
-        # request model is absent. GenAI inference itself accepts None.
         if (
-            not handler._enabled
-            or invocations.get_invocation(run_id) is not None
-            or not _capturing()
+            not self._enabled
+            or self._invocation_manager.get_invocation(run_id) is not None
         ):
             return
-        metadata = kwargs.get("metadata")
-        inputs = []
-        if telemetry.should_capture_content():
-            inputs = to_input_messages([msg for batch in messages for msg in batch])
-        invocation = telemetry.inference(
-            normalize_provider(metadata) or "unknown",
-            request_model=None,
-            conversation_id=_conversation_id(metadata),
-            context=invocations.get_parent_context(parent_run_id),
+        inputs = (
+            callback_handler.to_input_messages(
+                [message for group in messages for message in group]
+            )
+            if self._telemetry_handler.should_capture_content()
+            else []
+        )
+        invocation = self._telemetry_handler.inference(
+            callback_handler.normalize_provider(metadata) or "unknown",
+            context=self._invocation_manager.get_parent_context(parent_run_id),
             _attach_to_context=False,
         )
         invocation.input_messages = inputs
-        invocations.add_invocation_state(run_id, parent_run_id, invocation)
+        self._invocation_manager.add_invocation_state(run_id, parent_run_id, invocation)
 
-    @wraps(end_tool)
-    def end(output, *, run_id, **kwargs):
-        # Record framework evidence separately from OTel StatusCode. Only the
-        # original callback writes the result, stops the span and clears state.
-        invocation = invocations.get_invocation(run_id)
-        if (
-            isinstance(output, ToolMessage)
-            and isinstance(invocation, ToolInvocation)
-            and output.status in ("success", "error")
-            and (
-                not invocation.tool_call_id
-                or invocation.tool_call_id == output.tool_call_id
-            )
-            and _capturing()
-        ):
-            invocation.attributes[LANGCHAIN_TOOL_STATUS] = output.status
-        end_tool(output, run_id=run_id, **kwargs)
+    def _identity(self, run_id):
+        """Read the actual in-flight tool invocation and return its dispatch ID."""
+        invocation = self._invocation_manager.get_invocation(run_id)
+        if not isinstance(invocation, ToolInvocation):
+            return None, None
+        context = invocation.span.get_span_context()
+        identity = execution_id(f"{context.trace_id:032x}", f"{context.span_id:016x}")
+        return invocation, identity
 
-    handler.on_chain_start = chain
-    handler.on_chat_model_start = start
-    handler.on_tool_end = end
+    def on_tool_end(self, output, *, run_id, **kwargs):
+        """Successful callback is evidence of completion; explicit ToolMessage error wins."""
+        invocation, identity = self._identity(run_id)
+        if invocation is not None:
+            result_id = getattr(output, "tool_call_id", None)
+            existing = invocation.tool_call_id
+            outcome = output.status if isinstance(output, ToolMessage) else "success"
+            if not existing and not result_id:
+                invocation.tool_call_id = identity
+            if not (existing and result_id and existing != result_id):
+                if isinstance(output, ToolMessage) and outcome in ("success", "error"):
+                    invocation.attributes[LANGCHAIN_TOOL_STATUS] = outcome
+                elif outcome == "success":
+                    invocation.span.set_status(StatusCode.OK)
+                elif outcome == "error":
+                    invocation.span.set_status(StatusCode.ERROR)
+        return super().on_tool_end(output, run_id=run_id, **kwargs)
 
-
-def _bind_tool_dispatch(context, invocations) -> None:
-    """Expose the exact LangChain dispatch to @kuma.tool, without a second handler.
-
-    Use the pinned execution context's patch list so failed installs and
-    uninstrumentation unwrap these boundaries along with the original ones.
-    """
-
-    @contextmanager
-    def dispatch(function, manager):
-        if not _capturing() or manager is None or function is None:
-            yield
-            return
-        invocation = invocations.get_invocation(getattr(manager, "run_id", None))
-        if (
-            not isinstance(invocation, ToolInvocation)
-            or not isinstance(invocation.tool_call_id, str)
-            or not invocation.tool_call_id.strip()
-        ):
-            yield
-            return
-        token = _FRAMEWORK_CALL.set(
-            (function, invocation.span.get_span_context(), invocation.tool_call_id)
-        )
-        try:
-            yield
-        finally:
-            _FRAMEWORK_CALL.reset(token)
-
-    def sync(wrapped, instance, args, kwargs):
-        with dispatch(getattr(instance, "func", None), kwargs.get("run_manager")):
-            return wrapped(*args, **kwargs)
-
-    async def asynchronous(wrapped, instance, args, kwargs):
-        with dispatch(getattr(instance, "coroutine", None), kwargs.get("run_manager")):
-            return await wrapped(*args, **kwargs)
-
-    for module, cls in (
-        ("langchain_core.tools.structured", "StructuredTool"),
-        ("langchain_core.tools.simple", "Tool"),
-    ):
-        context._patch(module, cls, "_run", lambda _: sync)
-        context._patch(module, cls, "_arun", lambda _: asynchronous)
+    def on_tool_error(self, error, *, run_id, **kwargs):
+        """Real failed tool completions keep the dispatch identity and error telemetry."""
+        invocation, identity = self._identity(run_id)
+        if invocation is not None and not invocation.tool_call_id:
+            invocation.tool_call_id = identity
+        return super().on_tool_error(error, run_id=run_id, **kwargs)
 
 
 class OwnedLangChainInstrumentor(upstream.LangChainInstrumentor):
@@ -181,11 +139,10 @@ class OwnedLangChainInstrumentor(upstream.LangChainInstrumentor):
             instrumentation_scope_version=upstream.__version__,
         )
         invocation_manager = upstream._InvocationManager()
-        handler = upstream.OpenTelemetryLangChainCallbackHandler(
+        handler = OwnedCallbackHandler(
             telemetry_handler=telemetry_handler,
             invocation_manager=invocation_manager,
         )
-        _adapt_callbacks(handler, invocation_manager, telemetry_handler)
         self._callback_handler = handler
 
         callback_manager_wrapper = upstream._BaseCallbackManagerInitWrapper(handler)
@@ -201,7 +158,6 @@ class OwnedLangChainInstrumentor(upstream.LangChainInstrumentor):
             callback_manager_wrapper.refresh_handlers,
         )
         self._execution_context.instrument()
-        _bind_tool_dispatch(self._execution_context, invocation_manager)
         self._instrument_agent_entry_points()
 
 
