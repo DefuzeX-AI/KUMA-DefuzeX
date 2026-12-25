@@ -108,6 +108,7 @@ class ObservationSession:
         self._lock = threading.RLock()
         self._tool_futures: dict[Any, Any] = {}
         self._pending: set[tuple[int, int]] = set()
+        self._prior_completion = {}
         self._anthropic_parents: set[tuple[int, int]] = set()
         self._project_span = None
         self._state = "new"
@@ -194,6 +195,7 @@ class ObservationSession:
             if self._pending:
                 self._buffer.loss("trace_span_outside_window", count=len(self._pending))
                 self._pending.clear()
+                self._prior_completion.clear()
                 self._anthropic_parents.clear()
             try:
                 result = self._buffer.finish(self._metadata)
@@ -387,6 +389,7 @@ class ObservationSession:
                 self._buffer.loss("trace_span_limit", count=1)
             else:
                 self._pending.add(key)
+                self._prior_completion.setdefault(key, self._buffer.completed_start)
                 if (
                     self._duplicate_scopes
                     and scope == "opentelemetry.instrumentation.genai.anthropic"
@@ -405,11 +408,13 @@ class ObservationSession:
             key = span_key(span)
             if self._state == "active" and key in self._pending:
                 self._pending.remove(key)
+                completed = self._prior_completion.pop(key, None)
                 self._anthropic_parents.discard(key)
                 observed_before = self._buffer.observed
                 try:
                     self._buffer.add(
-                        self._project_span(span) if self._project_span else span
+                        self._project_span(span) if self._project_span else span,
+                        completed_before_start=completed,
                     )
                 except Exception:
                     self._buffer.loss(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from collections import deque
 from dataclasses import replace
 from typing import Any
@@ -13,6 +14,19 @@ from .trace_mapping import SpanMappingError, json_size, map_span
 from .trace_model_content import model_source_keys
 
 MAX_OBSERVATION_BYTES = 5 * 1024 * 1024
+
+
+def presentation_start(span, previous):
+    """Tolerate datetime truncation and epoch-float rounding for presentation."""
+    start = span["start_time_unix_nano"]
+    if previous is not None:
+        prior, scope = previous
+        # A datetime can lose <1 us. Converting to float seconds and then
+        # nanoseconds adds at most half a ULP at each rounding plus int truncation.
+        rounding = (math.ulp(prior / 1e9) * 1e9 + math.ulp(prior)) / 2
+        if 0 < prior - start < 1001 + rounding and scope != span["scope"]["name"]:
+            return prior
+    return start
 
 
 def _redact_observed_span(mapped: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
@@ -94,6 +108,8 @@ class ObservationBuffer:
         # one span serialization instead of re-serializing the whole buffer.
         self._sizes: dict[tuple[str, str], int] = {}
         self._span_bytes = 0
+        self.completed_start = None
+        self._presentation: dict[tuple[str, str], int] = {}
         self.boundary_lost = False
 
     def _refresh(self, span: dict[str, Any]) -> None:
@@ -166,7 +182,7 @@ class ObservationBuffer:
         }
         self.truncated = True
 
-    def add(self, span: Any) -> None:
+    def add(self, span: Any, *, completed_before_start=None) -> None:
         """Map one actual ended span; failures never retain provider error text.
 
         Called inside the session lock. Raw local mapping keeps bounded richer span
@@ -206,6 +222,14 @@ class ObservationBuffer:
             self.loss("trace_span_duplicate")
             return
         self.spans.append(mapped)
+        # Only already-ended work can constrain a subsequent registration.
+        # Concurrent callbacks can finish in either order.
+        self._presentation[identity] = presentation_start(
+            mapped, completed_before_start
+        )
+        start = mapped["start_time_unix_nano"]
+        if self.completed_start is None or start >= self.completed_start[0]:
+            self.completed_start = (start, mapped["scope"]["name"])
         self._sizes[identity] = size = json_size(mapped)
         self._span_bytes += size
         if len(self.spans) > min(self.limits.max_spans, 10_000):
@@ -226,6 +250,7 @@ class ObservationBuffer:
         )
         self.boundary_lost |= "model_content" in worst or "tool_content_status" in worst
         self.spans.remove(worst)
+        self._presentation.pop(self._identity(worst), None)
         self._span_bytes -= self._sizes.pop(self._identity(worst))
 
     def _fit(self, budget: int) -> None:
@@ -313,7 +338,9 @@ class ObservationBuffer:
             **({"content_privacy": "raw"} if not self.redact_sensitive else {}),
             "spans": sorted(
                 self.spans,
-                key=lambda s: s["start_time_unix_nano"],
+                key=lambda s: self._presentation.get(
+                    self._identity(s), s["start_time_unix_nano"]
+                ),
             ),
             "capture_status": (
                 ("partial" if self.spans else "failed") if degraded else "complete"

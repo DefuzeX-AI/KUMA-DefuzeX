@@ -16,6 +16,7 @@ from .capture_privacy import redact_capture_json
 from .capture_store import validate_capture
 from .capture_v2.trace_mapping import root_agent_identity
 from .errors import ValidationError
+from .evidence.observation_capture import presentation_start
 from .evidence.trace_tool_content import normalize_tool_content
 from .trajectory_atif import atif_events
 from .trajectory_privacy import LOCAL_WARNING, capture_operation, local_capture_policy
@@ -240,7 +241,19 @@ def _step_order(step, order):
     span = step.get("extra", {}).get("kuma", {}).get("source_span")
     if span is None:
         span = step["observation"]["results"][0]["extra"]["kuma"]["source_span"]
-    return span["start_time_unix_nano"], order[_key(span)]
+    return order[_key(span)]
+
+
+def _presentation_spans(recorded):
+    """Preserve recorded cross-clock ties through conversion and replay."""
+    previous = None
+    keys = {}
+    for span in recorded:
+        start = span["start_time_unix_nano"]
+        keys[_key(span)] = presentation_start(span, previous)
+        if previous is None or start >= previous[0]:
+            previous = (start, span["scope"]["name"])
+    return sorted(recorded, key=lambda span: keys[_key(span)])
 
 
 def _project_tools(
@@ -285,7 +298,7 @@ def _recorded_steps(observation, *, explicit_boundary=False):
     source span, not an executed ATIF call. Only recorded matching IDs can
     attach a real execution to a proposal; independent dispatches remain distinct.
     """
-    spans = sorted(observation["spans"], key=lambda s: s["start_time_unix_nano"])
+    spans = _presentation_spans(observation["spans"])
     order = {_key(span): index for index, span in enumerate(spans)}
     observed = {
         (span["trace_id"], tool_identity(span))
@@ -386,7 +399,8 @@ def capture_to_atif(
     Postconditions:
         Source capture remains unchanged. Original span IDs, parent edges, statuses,
         model/tool I/O and capture gaps remain in metadata. Step order is deterministic
-        start-time presentation with original capture order for ties, not cross-branch causality. No session,
+        start-time presentation with capture order for ties and cross-clock
+        datetime rounding, not cross-branch causality. No session,
         reasoning, token/cost totals, Agent result or missing message is invented.
         Historical role/name-only outputs remain unmapped, even if labeled present.
     Side Effects:

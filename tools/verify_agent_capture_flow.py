@@ -193,6 +193,81 @@ async def async_controls(options):
     check_document(captured.export(), 2)
 
 
+def clock_controls(repo, store):
+    """Record actual start/end callbacks with two independently stamped clocks."""
+    from opentelemetry.sdk.trace import TracerProvider
+
+    provider = TracerProvider(shutdown_on_exit=False)
+    tool = provider.get_tracer("offline.dispatch")
+    model = provider.get_tracer("offline.reply")
+    base = 1_798_170_622_065_025_024
+
+    def start(label, stamp):
+        if label in "AC":
+            return model.start_span(
+                label,
+                start_time=base + stamp,
+                attributes={
+                    "gen_ai.operation.name": "chat",
+                    "input.value": "query",
+                    "output.value": label,
+                },
+            )
+        return tool.start_span(
+            label,
+            start_time=base + stamp,
+            attributes={
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "lookup",
+                "gen_ai.tool.call.id": label,
+                "gen_ai.tool.call.arguments": "{}",
+                "gen_ai.tool.call.result": "5",
+            },
+        )
+
+    try:
+        for sequence, stamps, overlap, expected in (
+            ("ABCD", [0, 576, 0, 576], False, "ABCD"),
+            ("BADC", [576, 0, 576, 0], False, "BADC"),
+            ("BADC", [1028, 0, 1116, 0], False, "BADC"),
+            ("BA", [576, 0], True, "AB"),
+            ("BA", [5000, 0], False, "AB"),
+            ("CA", [576, 0], False, "AC"),
+        ):
+            with capture(
+                "Clock order",
+                tracer_provider=provider,
+                repo_path=repo,
+                storage_path=store,
+                auto_upload=False,
+            ) as recorded:
+                active = []
+                for label, stamp in zip(sequence, stamps, strict=True):
+                    span = start(label, stamp)
+                    if overlap:
+                        active.append(span)
+                    else:
+                        span.end(end_time=base + stamp)
+                for span in active:
+                    span.end(end_time=base + 1000)
+            raw = recorded.export()
+            spans = raw["observation"]["spans"]
+            assert "".join(s["name"] for s in spans) == expected
+            assert {s["name"]: s["start_time_unix_nano"] - base for s in spans} == dict(
+                zip(sequence, stamps, strict=True)
+            )
+            atif = capture_to_atif(raw, redact_sensitive=False)
+            assert (
+                "".join(
+                    s["message"] or s["tool_calls"][0]["tool_call_id"]
+                    for s in atif["steps"][1:]
+                )
+                == expected
+            )
+    finally:
+        provider.shutdown()
+
+
 def main(backend, loop):
     from instrumented_observation import langchain_call, langgraph_call
 
@@ -201,6 +276,7 @@ def main(backend, loop):
         store = Path(directory) / "store"
         repo.mkdir()
         store.mkdir()
+        clock_controls(repo, store)
         options = dict(
             framework="langgraph",
             instrumentation_backend=backend,

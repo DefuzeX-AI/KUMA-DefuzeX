@@ -245,7 +245,10 @@ to override the recorded identity for that conversion. With neither field, the
 SDK uses a single named root agent span or falls back to marked recorder metadata.
 See [Agent identity](genai-capture.md#agent-identity) for the selection rules.
 The existing observation store is separate. Equal start timestamps preserve
-the recorded capture order, not an inferred causal order. Earlier SDKs sorted
+the recorded capture order. When different instrumentation clocks disagree by
+at most a microsecond plus epoch-float rounding, a completed span can retain its place ahead of a later
+registration. The original timestamps remain unchanged. Presentation order
+does not establish causality across concurrent work. Earlier SDKs sorted
 ties by IDs, so original order cannot be recovered from those historical captures.
 Harbor is not a dependency: conversion uses the standard library and existing KUMA
 preparation/privacy checks, retaining Python 3.10+ compatibility. It targets exactly
@@ -284,7 +287,7 @@ totals, completion outcome or tool success is added. `prepare_atif` and explicit
   input/output in step/observation `extra.kuma.source_span`. Unassociated tools,
   containers and models without output remain in root `extra.kuma_capture.unmapped_spans`
   with stable reasons. Capture gaps/status stay in `observation_metadata`.
-- Step order is deterministic start-time then recorded capture order, a presentation
+- Step order uses start times and recorded order for ties and clock rounding, a presentation
   order only. It does not linearize parallel causality or invent subagents.
 - Explicit text stays text, including literal JSON answers. Tool-only steps have
   empty messages; mixed supported text/tool-call outputs preserve recorded text
