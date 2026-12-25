@@ -729,6 +729,7 @@ with/async-with form to inspect each session; there is no shared last-session.
 | `run_name` | str \| None | `None` | Exact safe persisted/uploaded grouping label, 1..200 characters without surrounding whitespace. None omits it and retains unnamed identity. Not Agent identity or transient name. |
 | `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph enable the matching hook. openai_agents adds agent and OpenAI model hooks. google_adk uses the application's global OTel SDK provider. anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `integration` | str \| os.PathLike \| None | `None` | Explicit trusted integration directory. Entry runs the Python instrumentation declared in manifest.json. |
 | `tracer_provider` | Any | `None` | Existing SDK-compatible provider, preserved as-is. None reuses compatible global/established KUMA wiring, or creates a private no-exporter provider for an explicit selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing Agent workspace, default current directory; no scanning. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing external parent, disjoint from workspace, or None for ~/.kuma-captures. Default root and .kuma/captures are created on entry. |
@@ -740,6 +741,8 @@ with/async-with form to inspect each session; there is no shared last-session.
 | `auto_upload` | bool \| None | `None` | Strict bool or None, default None follows acknowledged browser consent. False disables. True cannot grant missing user_rules_v1 upload consent. |
 | `persist` | str \| None | `None` | None (default), local or upload_or_local. KUMA_CAPTURE_PERSIST accepts the same strings; either local value is a hard automatic-upload veto. upload_or_local preserves consent checks and auto_upload=False, not a promise of upload. Both selectors are validated once before capture begins. |
 <!-- api-parameters:capture:end -->
+
+Pass a trusted directory with `manifest.json` to capture via integration. Only live capture loads its declared Python hooks. Inspect `session.tool_registry.resolve(name)` for tool metadata and `session.repair_prompt` for guidance on local capture quality rejections. Import IntegrationService from kuma.capture_v2.integration and call `IntegrationService.validate(session.export(), integration=directory)` for offline replay. Pass the same directory to upload_capture for JSON mapping on retry.
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
 
@@ -803,6 +806,7 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `run_name` | str \| None | `None` | Exact safe grouping label, 1..200 characters without surrounding whitespace. Persisted and reused on upload; None omits it. Separate from name/Agent identity. |
 | `framework` | str \| None | `None` | existing, openai, langchain, langgraph, anthropic, openai_agents or google_adk selects wiring. Anthropic requires the genai backend and client >=0.51.0,<3; spans from the client's built-in tracing are ignored as duplicates of the owned hook's span. None (default) uses instrument's selection, otherwise existing wiring. |
 | `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `integration` | str \| os.PathLike \| None | `None` | Explicit trusted integration directory. Entry runs the Python instrumentation declared in manifest.json. |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint external parent, or None for ~/.kuma-captures. |
@@ -1616,6 +1620,7 @@ Already dispatched requests cannot be recalled.
 | `identifier` | str | Required | Existing saved cap_ ID, not a filename or URL. |
 | `repo_path` | str \| os.PathLike | `'.'` | Original local workspace; no repository scan. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Original external capture parent, or default managed store. |
+| `integration` | str \| os.PathLike \| None | `None` | Replay local JSON mappings on a copy under the existing upload consent. |
 <!-- api-parameters:upload_capture:end -->
 
 Returns safe upload_status/error/uploaded_trace_id and upload_findings on local

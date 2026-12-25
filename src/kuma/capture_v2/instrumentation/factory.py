@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from ...errors import ConfigurationError
 from .base import InstrumentationAdapter
@@ -10,13 +11,26 @@ from .base import InstrumentationAdapter
 AdapterBuilder = Callable[[], InstrumentationAdapter]
 
 
+@dataclass(frozen=True, slots=True)
+class _AdapterRegistration:
+    builder: AdapterBuilder
+    capabilities: tuple[str, ...]
+
+
 class InstrumentationFactory:
     """Register builders during setup. Never cache installed hooks or providers."""
 
     def __init__(self) -> None:
-        self._builders: dict[str, AdapterBuilder] = {}
+        self._adapters: dict[str, _AdapterRegistration] = {}
 
-    def register(self, framework: str, builder: AdapterBuilder) -> None:
+    def register(
+        self,
+        framework: str,
+        builder: AdapterBuilder,
+        *,
+        capabilities: tuple[str, ...] = (),
+    ) -> None:
+        """Declare covered execution boundaries without importing the adapter."""
         if (
             not isinstance(framework, str)
             or not framework.strip()
@@ -24,25 +38,36 @@ class InstrumentationFactory:
             or framework == "existing"
         ):
             raise ValueError("Expected a framework name for a GenAI adapter")
-        if framework in self._builders:
+        if framework in self._adapters:
             raise ValueError("Framework already registered")
         if not callable(builder):
             raise TypeError("Expected an adapter builder")
-        self._builders[framework] = builder
+        if any(
+            key not in ("agent", "model", "tool", "workflow") for key in capabilities
+        ):
+            raise ValueError("Unsupported instrumentation boundary")
+        self._adapters[framework] = _AdapterRegistration(
+            builder, tuple(sorted(set(capabilities)))
+        )
 
     def supports(self, framework: str) -> bool:
-        return framework in self._builders
+        return framework in self._adapters
 
     def frameworks(self) -> tuple[str, ...]:
-        return tuple(sorted(self._builders))
+        return tuple(sorted(self._adapters))
+
+    def capabilities(self, framework: str) -> tuple[str, ...]:
+        """An unregistered framework reserves no execution boundaries."""
+        adapter = self._adapters.get(framework)
+        return adapter.capabilities if adapter else ()
 
     def create(self, framework: str) -> InstrumentationAdapter:
-        builder = self._builders.get(framework)
-        if builder is None:
+        adapter = self._adapters.get(framework)
+        if adapter is None:
             raise ConfigurationError(
                 "Choose a GenAI framework from " + ", ".join(self.frameworks())
             )
-        return builder()
+        return adapter.builder()
 
 
 def _langchain() -> InstrumentationAdapter:
@@ -76,9 +101,11 @@ def _google_adk() -> InstrumentationAdapter:
 
 
 DEFAULT_FACTORY = InstrumentationFactory()
-DEFAULT_FACTORY.register("openai_agents", _openai_agents)
-DEFAULT_FACTORY.register("google_adk", _google_adk)
-DEFAULT_FACTORY.register("langchain", _langchain)
-DEFAULT_FACTORY.register("langgraph", _langchain)
-DEFAULT_FACTORY.register("openai", _openai)
-DEFAULT_FACTORY.register("anthropic", _anthropic)
+_AGENT = ("agent", "model", "tool")
+_GRAPH = (*_AGENT, "workflow")
+DEFAULT_FACTORY.register("openai_agents", _openai_agents, capabilities=_AGENT)
+DEFAULT_FACTORY.register("google_adk", _google_adk, capabilities=_AGENT)
+DEFAULT_FACTORY.register("langchain", _langchain, capabilities=_GRAPH)
+DEFAULT_FACTORY.register("langgraph", _langchain, capabilities=_GRAPH)
+DEFAULT_FACTORY.register("openai", _openai, capabilities=("model",))
+DEFAULT_FACTORY.register("anthropic", _anthropic, capabilities=("model",))

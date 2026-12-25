@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+OP = "gen_ai.operation.name"
+
 
 class ToolOutcome(Enum):
     SUCCESS = "ok"
