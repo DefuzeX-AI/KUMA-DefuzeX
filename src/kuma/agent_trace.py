@@ -117,6 +117,8 @@ def _project_result(event, index):
     }
     if "error_code" in event:
         result["extra"]["error_code"] = event["error_code"]
+    if event.get("result_empty") is True:
+        result["extra"]["result_empty"] = True
     if "result" in event:
         value = event["result"]
         result["content"] = (
@@ -194,8 +196,8 @@ def agent_events_to_atif(document: dict, *, redact_sensitive: bool = True) -> di
     Args:
         document: Versioned kuma.agent_events.v1 JSON with declared Agent identity,
             ordered actual events, optional task and existing contextual metadata.
-        redact_sensitive: Strict bool, True by default. Detect and reject changes
-            required for protected admission; False permits raw local preparation
+        redact_sensitive: Strict bool, True by default. Protect a detached copy
+            of raw decorator recordings before admission; False permits raw local preparation
             after a warning, without granting upload consent.
     Returns:
         Detached standard ATIF-v1.8 with actual messages, calls/results and source.
@@ -213,6 +215,20 @@ def agent_events_to_atif(document: dict, *, redact_sensitive: bool = True) -> di
         or document.get("schema_version") != AGENT_EVENTS_SCHEMA
     ):
         reject_import("agent_events_rejected", "/schema_version")
+    if redact_sensitive is True and document.get("content_privacy") == "raw":
+        from .capture_privacy import redact_capture_json
+        from .evidence.trace_tool_content import normalize_tool_content
+
+        _raise_findings(_analyze(document, redact_sensitive=False))
+        clean, status = normalize_tool_content(
+            document, redact=True, _redact_sensitive=True
+        )
+        if status not in {"present", "redacted"} or not isinstance(clean, dict):
+            reject_import("agent_projection_invalid")
+        document, _ = redact_capture_json(clean)
+        document.pop("content_privacy")
+        if "observation" in document:
+            document["observation"].pop("content_privacy")
     result = []
     report = _analyze(document, redact_sensitive=redact_sensitive, agent_result=result)
     _raise_findings(report)
@@ -326,7 +342,7 @@ class AgentTrace:
         """
         self.record({**context, "event": "system_message", "message": message})
 
-    def _construct(self, constructor, *args, **kwargs):
+    def _construct(self, constructor, *args, result_empty=False, **kwargs):
         """Reuse native constructors while locating a rejected append safely."""
         from ._trace_check import reject_import
 
@@ -337,6 +353,8 @@ class AgentTrace:
                 "native_event_fields_invalid",
                 f"/events/{len(self._document['events'])}",
             )
+        if result_empty:
+            event["result_empty"] = True
         self.record(event)
 
     def tool_call(
@@ -377,6 +395,7 @@ class AgentTrace:
         *,
         ok: bool,
         result: Any = ...,
+        result_empty: bool = False,
         error_code: str | None = None,
         output_excerpt: str | None = None,
     ) -> None:
@@ -386,6 +405,8 @@ class AgentTrace:
             tool_call_id: ID returned by the actual earlier dispatch.
             ok: Required strict bool indicating real success or failure.
             result: Complete observed JSON, or ellipsis to omit unavailable output.
+            result_empty: Strict bool. Set True only for a confirmed successful
+                blank string return. False (default) omits the declaration.
             error_code: Optional safe observed error category, None omits it.
             output_excerpt: Optional nonblank observed partial output, mutually
                 exclusive with complete result; partial evidence does not pass.
@@ -402,9 +423,15 @@ class AgentTrace:
         call = self._calls[tool_call_id]
         if call is None:
             reject_import("tool_id_duplicate", location)
+        if type(result_empty) is not bool or (
+            result_empty
+            and (ok is not True or not isinstance(result, str) or result.strip())
+        ):
+            reject_import("tool_result_blank", location + "/result_empty")
         self._construct(
             tool_result,
             call.get("tool"),
+            result_empty=result_empty,
             tool_call_id=tool_call_id,
             ok=ok,
             result=result,

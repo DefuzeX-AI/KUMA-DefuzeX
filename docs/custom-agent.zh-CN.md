@@ -13,7 +13,17 @@
 原返回值和异常不变。`last_trace()` 返回当前调用上下文最后一次录制的独立 JSON
 （尚未调用时为 None），`last_atif()` 检查并导出标准 ATIF。异步任务内分别读取。
 返回前会自动检查证据，缺失时提示安全错误码、位置和修法。装饰器不写文件、不联网、
-不登录、不上传、不付费。原始内容保留在内存，保存会产生明文；上传仍须已有授权和显式原文选择。
+不登录、不上传、不付费。原始内容保留在内存，保存会产生明文。
+`document = answer.last_atif()` 默认生成受保护副本，不改变原始记录。保护仅覆盖可识别的敏感模式，
+请检查后再调用 `client.trajectory().upload_atif(document, requirements)`。
+旧原文导出可用 `agent_events_to_atif(document["extra"]["kuma_agent_events"])` 重新生成副本。
+仅在有权使用原文时，显式调用 `last_atif(redact_sensitive=False)`，
+用 `kuma check-trace FILE --no-redact-sensitive` 本地检查，上传时另传 `redact_sensitive=False`。
+
+确认工具成功且返回空字符串时可用 `trace.tool_result(cid, ok=True, result="", result_empty=True)`。
+自动采集保留实际返回证据。手写事件仅在确认实际返回空白字符串时，
+保留原字符串并在结果事件声明 `ok: true` 和 `result_empty: true`（ATIF 两项均在
+`observation.results[i].extra`）。漏采不能标为空返回。false、0 和真实失败仍按原义记录。
 
 默认复用可用的原生 OpenAI 采集。安装 `pip install "kuma-defuzex[capture-genai-openai]"`，
 保留原生 `from openai import OpenAI`。纯 Python 或已有采集可用

@@ -6,8 +6,9 @@
 Optional keyword settings: `framework="auto"`, `instrumentation_backend=None`,
 `tracer_provider=None`, `input_parameter=None`, `agent_name=None`,
 `agent_version=None`, `mask_spans=None`. Use both identity fields together.
-`last_trace()` returns detached source; `last_atif(redact_sensitive=False)`
-locally validates and converts it. See [the integration guide](custom-agent.md#one-decorator-agent).
+`last_trace()` returns detached original source. `last_atif()` exports a protected copy.
+`last_atif(redact_sensitive=False)` retains original content locally and does not
+authorize upload. See [the integration guide](custom-agent.md#one-decorator-agent).
 
 ## Framework-free Agent recording
 
@@ -21,7 +22,7 @@ user message. Context accepts `sample`, `tools`, `limitations`, `session_id`,
 | --- | --- |
 | `user`, `assistant`, `system` | Actual `message: str` plus optional native event metadata. Return `None`. |
 | `tool_call` | Actual `tool: str`, `arguments: dict`, optional `tool_call_id`, `turn_id`, `request_id`. Returns the exact dispatch ID; omission allocates a local ID. |
-| `tool_result` | Returned `tool_call_id`, required strict `ok: bool`, optional `result` (omitted by default), `error_code`, `output_excerpt`. Returns `None`; unknown or ambiguous call fails. |
+| `tool_result` | Returned `tool_call_id`, required strict `ok: bool`, optional `result` (omitted by default), `result_empty=False` (True confirms a successful blank string), `error_code`, `output_excerpt`. Returns `None`; unknown or ambiguous call fails. |
 | `finish` | Optional actual `terminal_state` (`COMPLETED` or `FAILED`), optional `terminal_error_code`, `turn_id`. Returns `None`; no terminal is inferred. |
 | `record` | Actual native `event: dict` with optional recorded context. Returns `None`. |
 | `export` | No arguments; returns detached `kuma.agent_events.v1` JSON. |

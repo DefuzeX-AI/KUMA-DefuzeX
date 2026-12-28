@@ -16,7 +16,21 @@ inside each async task. Recording automatically checks evidence before returning
 and warns with a safe code, location and fix when incomplete. No file, network,
 authentication, upload or Judge is performed by the decorator. Original text
 is retained in memory. Saving it creates plaintext; explicit upload still
-requires the existing authorization and original-content choice.
+requires authorization. Use `document = answer.last_atif()` for a protected
+copy. Review it before calling `client.trajectory().upload_atif(document, requirements)`.
+Protection covers recognized patterns, not arbitrary secrets. Original local
+records stay unchanged. For an older raw export, regenerate the protected
+copy with `agent_events_to_atif(document["extra"]["kuma_agent_events"])`.
+Only when authorized, use `last_atif(redact_sensitive=False)`, check locally
+with `kuma check-trace FILE --no-redact-sensitive`, and explicitly pass
+`redact_sensitive=False` again to upload original content.
+
+A successful blank tool result needs evidence. For a confirmed empty string use
+`trace.tool_result(cid, ok=True, result="", result_empty=True)`. A captured return is recorded
+automatically. For a verified empty string in manual events, keep the actual
+string with `ok: true` and `result_empty: true` on the result event (ATIF:
+both in `observation.results[i].extra`). Never declare a missing result empty.
+False, zero and recorded failures keep their original meaning.
 
 By default, native OpenAI is observed through existing optional hooks if
 installed. Install `pip install "kuma-defuzex[capture-genai-openai]"` and preserve the native

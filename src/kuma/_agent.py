@@ -353,7 +353,7 @@ class _Recorder:
         """Return detached local source in the calling context."""
         return deepcopy(self.last.get())
 
-    def last_atif(self, *, redact_sensitive=False):
+    def last_atif(self, *, redact_sensitive=True):
         """Validate and project the latest local recording."""
         source = self.last_trace()
         if source is None:
@@ -480,7 +480,8 @@ def agent(
     Returns:
         Wrapped callable (or decorator) preserving original results and errors.
         last_trace() returns detached local JSON in the same calling context;
-        last_atif(redact_sensitive=False) checks and returns standard ATIF on demand.
+        last_atif() checks and returns protected ATIF. Pass redact_sensitive=False
+        only to retain original content locally. Upload requires its own choice.
     Raises:
         ConfigurationError for unsupported decoration/configuration; original Agent
         errors propagate unchanged. Invalid/incomplete evidence is reported locally.

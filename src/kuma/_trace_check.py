@@ -60,6 +60,8 @@ FIXES = {
     "model_input_missing": "Record actual model input at its boundary, subject to your privacy rules.",
     "tool_arguments_missing": "Snapshot actual JSON arguments before dispatch. Empty objects are valid.",
     "tool_result_missing": "Record the actual completed result or an explicit failure. Never copy a proposal as output.",
+    "tool_result_blank": "Record the actual tool output. Only for a confirmed empty string return, declare result_empty=true with ok=true on the result (ATIF: result.extra).",
+    "raw_atif_requires_choice": "Export protected ATIF with last_atif() or agent_events_to_atif(source). Use --no-redact-sensitive for local raw checks. Only if authorized to send original content, set redact_sensitive=False on upload.",
     "tool_result_null": "The recorded result is null. Preserve it and verify the tool contract; do not invent a complete result.",
     "tool_result_partial": "Keep the partial marker. Capture a complete result next time if one was actually produced.",
     "tool_id_missing": "Record a stable call ID at dispatch and copy it to its real result.",
@@ -122,12 +124,29 @@ class _Check:
         }
 
 
-def _content(check, value, location, code):
+def _declared_empty(check, record, value, ok, location):
+    """Require an affirmative, consistent declaration for an intentional blank."""
+    if "result_empty" not in record:
+        return False
+    if (
+        record["result_empty"] is True
+        and ok is True
+        and isinstance(value, str)
+        and not value.strip()
+    ):
+        return True
+    check.add("tool_result_blank", location + "/result_empty")
+    return False
+
+
+def _content(check, value, location, code, *, empty=False):
     """Distinguish absent/null/partial content from observed false, zero and empty JSON."""
     if value is _MISSING:
         check.add(code, location)
     elif value is None:
         check.add("tool_result_null", location)
+    elif isinstance(value, str) and not value.strip() and not empty:
+        check.add("tool_result_blank", location)
 
 
 def _tool_responses(value):
@@ -207,6 +226,8 @@ def _tool_span(check, span, loc, seen, mapping=None):
                 span["attributes"].get("gen_ai.tool.call.result", _MISSING),
                 loc + "/attributes/gen_ai.tool.call.result",
                 code,
+                empty=status == "ok"
+                and span["tool_content_status"]["result"] == "present",
             )
 
 
@@ -430,13 +451,25 @@ def _atif_results(check, step, loc, calls, results, mapping):
         outcome = _known_outcome(result, mapping)
         if outcome is None:
             check.add("tool_status_unknown", pos + "/extra")
+        extra = _object(result.get("extra"))
+        declared = _declared_empty(
+            check, extra, result.get("content"), outcome, pos + "/extra"
+        )
         if outcome is False:
             continue
+        span = _object(_object(extra.get("kuma")).get("source_span"))
+        recorded = (
+            mapping is not None
+            and _object(span.get("tool_content_status")).get("result") == "present"
+            and _object(span.get("attributes")).get("gen_ai.tool.call.result")
+            == result.get("content")
+        )
         _content(
             check,
             result.get("content", _MISSING),
             pos + "/content",
             "tool_result_missing",
+            empty=outcome is True and (recorded if span else declared),
         )
 
 
@@ -549,14 +582,11 @@ def _check_agent_recording(check, document, mode):
         observation = document["observation"]
         local_observation(observation, redact_sensitive=False)
         kinds = [event.get("event") for event in document["events"]]
-        if (
-            document.get("content_privacy") != "raw"
-            or observation.get("content_privacy") != "raw"
-            or kinds
-            not in (
-                ["user_message", "assistant_message", "turn_finished"],
-                ["user_message", "turn_finished"],
-            )
+        if document.get("content_privacy") != observation.get(
+            "content_privacy"
+        ) or kinds not in (
+            ["user_message", "assistant_message", "turn_finished"],
+            ["user_message", "turn_finished"],
         ):
             raise ValidationError("Observed recording boundary is invalid")
     except Exception:
@@ -634,8 +664,39 @@ def _atif_agent_events_quality(check, value, location):
     return None
 
 
-def _atif(check, value, location=""):
+def _raw_agent_blocked(check, value, location, allow_raw):
+    """Give the same raw-mode advice before protected admission and after partition recovery."""
+    if (
+        not allow_raw
+        and _object(_object(value.get("extra")).get("kuma_agent_events")).get(
+            "content_privacy"
+        )
+        == "raw"
+    ):
+        check.add(
+            "raw_atif_requires_choice",
+            location + "/extra/kuma_agent_events/content_privacy",
+        )
+        return True
+    return False
+
+
+def _atif(check, value, location="", *, allow_raw=False):
     """Check ATIF call/result relationships per declared trajectory scope."""
+    if _raw_agent_blocked(check, value, location, allow_raw):
+        return
+    _atif_node(check, value, location)
+    for index, child in enumerate(value.get("subagent_trajectories") or []):
+        _atif(
+            check,
+            child,
+            location + f"/subagent_trajectories/{index}",
+            allow_raw=allow_raw,
+        )
+
+
+def _atif_node(check, value, location):
+    """Keep outcome and call identities local to one admitted node."""
     execution, mapping = _atif_capture_quality(check, value, location)
     agent_execution = _atif_agent_events_quality(check, value, location)
     if mapping is None and not check.findings:
@@ -663,8 +724,6 @@ def _atif(check, value, location=""):
         _atif_results(check, step, loc, calls, results, mapping)
     for identity in (key for key in calls if key not in results):
         check.add("tool_call_unresolved", calls[identity])
-    for index, child in enumerate(value.get("subagent_trajectories") or []):
-        _atif(check, child, location + f"/subagent_trajectories/{index}")
 
 
 def _atif_turn(check, value, location, execution):
@@ -709,13 +768,18 @@ def _event_result(check, event, loc, identity, calls, results):
     if identity in results and identity is not None:
         check.add("tool_id_duplicate", loc)
     results.add(identity)
+    declared = _declared_empty(check, event, event.get("result"), event.get("ok"), loc)
     if "output_excerpt" in event:
         if not _text(event["output_excerpt"]) or "result" in event:
             raise ValueError
         check.add("tool_result_partial", loc + "/output_excerpt")
     elif event.get("ok") is not False:
         _content(
-            check, event.get("result", _MISSING), loc + "/result", "tool_result_missing"
+            check,
+            event.get("result", _MISSING),
+            loc + "/result",
+            "tool_result_missing",
+            empty=declared,
         )
 
 
@@ -933,7 +997,7 @@ def _event_quality(check, events, prefix, redact_sensitive=True, submission=None
         except Exception:
             check.add("atif_events_require_source", prefix or "/")
             return True
-        _atif(check, source)
+        _atif(check, source, allow_raw=not redact_sensitive)
         # Findings refer to recorded partition fields, not an invented
         # top-level ATIF source in this bundle/submission.
         for finding in check.findings:
@@ -981,7 +1045,7 @@ def _admitted_quality(
     elif kind == "observation":
         _capture(check, quality, "")
     elif kind == "atif":
-        _atif(check, quality)
+        _atif(check, quality, allow_raw=redact_sensitive is False)
     else:
         return _event_quality(
             check,
@@ -1040,6 +1104,8 @@ def _analyze(
             ):
                 check.add("format_unsupported", "/")
                 return check.report(kind, True)
+            if _raw_agent_blocked(check, value, "", redact_sensitive is False):
+                return check.report("atif", True)
             kind, quality, prefix, check.admission_scope = admit(
                 value, redact_sensitive=redact_sensitive
             )

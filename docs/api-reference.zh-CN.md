@@ -6,7 +6,7 @@
 `framework="auto"`、`instrumentation_backend=None`、`tracer_provider=None`、
 `input_parameter=None`、`agent_name=None`、`agent_version=None`、`mask_spans=None`。
 身份字段同时设置。`last_trace()` 返回独立源记录；
-`last_atif(redact_sensitive=False)` 在本地校验并转换。见[接入指南](custom-agent.zh-CN.md#one-decorator-agent)。
+`last_atif()` 默认导出受保护副本。`last_atif(redact_sensitive=False)` 仅在本地保留原文，不授权上传。见[接入指南](custom-agent.zh-CN.md#one-decorator-agent)。
 
 ## 自研 Agent 无框架记录接口
 
@@ -18,7 +18,7 @@ Agent 名称和版本必填；task 省略时使用实际第一条用户消息。
 | --- | --- |
 | `user`, `assistant`, `system` | 实际 `message: str` 和可选原生事件元数据，返回 `None`。 |
 | `tool_call` | 实际 `tool: str`、`arguments: dict`，可选 `tool_call_id`、`turn_id`、`request_id`。返回调用 ID；未提供时分配本地 ID。 |
-| `tool_result` | 上述 `tool_call_id`、必填严格布尔 `ok`、可选 `result`（默认缺省）、`error_code`、`output_excerpt`，返回 `None`。未知或冲突 ID 拒绝。 |
+| `tool_result` | 上述 `tool_call_id`、必填严格布尔 `ok`、可选 `result`（默认缺省）、`result_empty=False`（True 确认成功返回空白字符串）、`error_code`、`output_excerpt`，返回 `None`。未知或冲突 ID 拒绝。 |
 | `finish` | 可选的实际终态记录；`terminal_state` 为 `COMPLETED` 或 `FAILED`，可选 `terminal_error_code`、`turn_id`；返回 `None`。 |
 | `record` | 实际原生 `event: dict`，返回 `None`。 |
 | `export` | 无参数，返回独立的 `kuma.agent_events.v1` JSON。 |
