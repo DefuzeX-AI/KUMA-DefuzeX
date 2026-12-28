@@ -904,7 +904,7 @@ class InstrumentationBoundaryTests(unittest.TestCase):
             ),
             self.assertRaises(ConfigurationError) as error,
         ):
-            prepare_instrumentation("openai", None)
+            prepare_instrumentation("openai", None, "openinference")
         self.assertIsNone(error.exception.__context__)
         self.assertNotIn("private dependency detail", str(error.exception))
 
@@ -916,17 +916,24 @@ class InstrumentationBoundaryTests(unittest.TestCase):
             patch.object(wiring, "_OWNED", {"openai": (provider, instrumentor)}),
             patch.object(wiring.importlib, "import_module", return_value=module),
         ):
-            self.assertIs(prepare_instrumentation("openai", None)[0], provider)
-            self.assertIs(prepare_instrumentation("openai", provider)[0], provider)
+            self.assertIs(
+                prepare_instrumentation("openai", None, "openinference")[0], provider
+            )
+            self.assertIs(
+                prepare_instrumentation("openai", provider, "openinference")[0],
+                provider,
+            )
             with self.assertRaises(ConfigurationError):
-                prepare_instrumentation("openai", object())
+                prepare_instrumentation("openai", object(), "openinference")
             instrumentor.instrument.assert_not_called()
             instrumentor.uninstrument.assert_not_called()
         with (
             patch.object(wiring, "_OWNED", {}),
             patch.object(wiring.importlib, "import_module", return_value=module),
         ):
-            chosen, status = prepare_instrumentation("openai", provider)
+            chosen, status = prepare_instrumentation(
+                "openai", provider, "openinference"
+            )
             self.assertIs(chosen, provider)
             self.assertEqual(status["status"], "external_binding_unverified")
             instrumentor.instrument.assert_not_called()
@@ -939,7 +946,10 @@ class InstrumentationBoundaryTests(unittest.TestCase):
             patch.object(wiring, "_OWNED", {}),
             patch.object(wiring.importlib, "import_module", return_value=module),
         ):
-            self.assertIs(prepare_instrumentation("openai", provider)[0], provider)
+            self.assertIs(
+                prepare_instrumentation("openai", provider, "openinference")[0],
+                provider,
+            )
             instrumentor.instrument.assert_called_once_with(tracer_provider=provider)
             provider.shutdown.assert_not_called()
         instrumentor = self.instrumentor()
@@ -949,14 +959,14 @@ class InstrumentationBoundaryTests(unittest.TestCase):
             patch.object(wiring.importlib, "import_module", return_value=module),
             self.assertRaises(ConfigurationError),
         ):
-            prepare_instrumentation("openai", object())
+            prepare_instrumentation("openai", object(), "openinference")
         instrumentor.instrument.side_effect = None
         with (
             patch.object(wiring, "_OWNED", {}),
             patch.object(wiring.importlib, "import_module", return_value=module),
             self.assertRaises(ConfigurationError),
         ):
-            prepare_instrumentation("openai", provider)
+            prepare_instrumentation("openai", provider, "openinference")
 
 
 def load_tests(loader, standard_tests, pattern):
@@ -980,6 +990,14 @@ def load_tests(loader, standard_tests, pattern):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             standard_tests.addTests(loader.loadTestsFromModule(module))
+        for test_pattern in (
+            "test_capture_agent*.py",
+            "test_capture_instrumentation.py",
+            "test_capture_trace_mapping.py",
+        ):
+            standard_tests.addTests(
+                loader.discover(str(root.parent / "tests"), pattern=test_pattern)
+            )
     return standard_tests
 
 

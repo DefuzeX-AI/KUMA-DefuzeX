@@ -1,5 +1,33 @@
 # KUMA Python API reference
 
+## Agent 装饰器
+
+`@kuma.agent` 支持普通同步/异步文本函数。可选关键字：
+`framework="auto"`、`instrumentation_backend=None`、`tracer_provider=None`、
+`input_parameter=None`、`agent_name=None`、`agent_version=None`、`mask_spans=None`。
+身份字段同时设置。`last_trace()` 返回独立源记录；
+`last_atif()` 默认导出受保护副本。`last_atif(redact_sensitive=False)` 仅在本地保留原文，不授权上传。见[接入指南](custom-agent.zh-CN.md#one-decorator-agent)。
+
+## 自研 Agent 无框架记录接口
+
+见[完整示例及跨语言 JSON](custom-agent.zh-CN.md#framework-free-agent-events)。
+`AgentTrace(task=None, *, agent_name, agent_version, **context)` 是本地内存记录器。
+Agent 名称和版本必填；task 省略时使用实际第一条用户消息。可选上下文见中英文接入指南。
+
+| 方法 | 参数与结果 |
+| --- | --- |
+| `user`, `assistant`, `system` | 实际 `message: str` 和可选原生事件元数据，返回 `None`。 |
+| `tool_call` | 实际 `tool: str`、`arguments: dict`，可选 `tool_call_id`、`turn_id`、`request_id`。返回调用 ID；未提供时分配本地 ID。 |
+| `tool_result` | 上述 `tool_call_id`、必填严格布尔 `ok`、可选 `result`（默认缺省）、`result_empty=False`（True 确认成功返回空白字符串）、`error_code`、`output_excerpt`，返回 `None`。未知或冲突 ID 拒绝。 |
+| `finish` | 可选的实际终态记录；`terminal_state` 为 `COMPLETED` 或 `FAILED`，可选 `terminal_error_code`、`turn_id`；返回 `None`。 |
+| `record` | 实际原生 `event: dict`，返回 `None`。 |
+| `export` | 无参数，返回独立的 `kuma.agent_events.v1` JSON。 |
+| `to_atif`, `agent_events_to_atif` | 前者 `to_atif(*, redact_sensitive=True)` 使用当前记录；后者接收 `document: dict` 及相同关键字参数。返回检查过的标准 ATIF。`False` 明确选择本地原文并警告。 |
+
+无效输入或证据缺口抛出安全 `ValidationError`，转换与 `kuma check-trace` 共用本地检查，
+适用原有限制。记录、转换和导出均不联网、不授权远端上传；需要导入时使用已有
+`TrajectoryClient.upload_atif` 和实际审核过的 requirements。
+
 ## Recommended trajectory review
 
 **KUMA 0.9.0 interface; not available in 0.8.x.** New callers use
@@ -678,8 +706,8 @@ Convert a finalized capture to ATIF-v1.8 locally; no Harbor dependency, executio
 | Argument | Type | Required/default | What it does and when to use it |
 | --- | --- | --- | --- |
 | `document` | Mapping[str, Any] | Required | Finalized session.export() object or decoded saved capture JSON; never a filename. Original data remains unchanged. |
-| `agent_name` | str \| None | `None` | Caller-declared nonblank Agent name, up to 200 characters. If both identity fields are omitted, a marked KUMA capture recorder is used. |
-| `agent_version` | str \| None | `None` | Caller-declared version, up to 200 characters. Omit both fields for the recorded SDK version; never infer Agent identity. |
+| `agent_name` | str \| None | `None` | 显式声明的 Agent 名称，非空且不超过 200 个字符。两项均省略时优先采用唯一具名根 Agent 的身份，无法确定时保留带标记的 KUMA 记录器身份。 |
+| `agent_version` | str \| None | `None` | 显式声明的 Agent 版本，非空且不超过 200 个字符。具名根 Agent 缺少版本时记为 `unknown`。只有记录器使用 SDK 版本。 |
 | `redact_sensitive` | bool \| None | `None` | Collection retains content under user rules; True is rejected. Local derivation inherits stored privacy markers; True rejects raw artifacts. No remote consent is implied. |
 
 <!-- api-parameters:capture_to_atif:end -->
@@ -727,8 +755,9 @@ with/async-with form to inspect each session; there is no shared last-session.
 | `task` | str | Required | Actual original task, nonblank1..12000 characters, retained as supplied. mask_spans does not filter tasks/rules. The Agent input is caller-owned and never mutated. No success/reference is invented. |
 | `name` | str \| None | `None` | Optional nonblank UTF-8 transient session label, at most256 characters. Decorators default to the function name; contexts default to None. No synthetic span, archive field, task or Agent identity is created. |
 | `run_name` | str \| None | `None` | Exact safe persisted/uploaded grouping label, 1..200 characters without surrounding whitespace. None omits it and retains unnamed identity. Not Agent identity or transient name. |
-| `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph explicitly enable the supported optional hook. anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. |
-| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `framework` | str \| None | `None` | None (default) uses instrument's selection or existing wiring; explicit existing observes application-owned OTel wiring and overrides selection; openai/langchain/langgraph enable the matching hook. openai_agents adds agent and OpenAI model hooks. google_adk uses the application's global OTel SDK provider. anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `integration` | str \| os.PathLike \| None | `None` | 显式指定可信集成目录。进入采集时执行清单声明的 Python 插桩。 |
 | `tracer_provider` | Any | `None` | Existing SDK-compatible provider, preserved as-is. None reuses compatible global/established KUMA wiring, or creates a private no-exporter provider for an explicit selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing Agent workspace, default current directory; no scanning. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing external parent, disjoint from workspace, or None for ~/.kuma-captures. Default root and .kuma/captures are created on entry. |
@@ -740,6 +769,8 @@ with/async-with form to inspect each session; there is no shared last-session.
 | `auto_upload` | bool \| None | `None` | Strict bool or None, default None follows acknowledged browser consent. False disables. True cannot grant missing user_rules_v1 upload consent. |
 | `persist` | str \| None | `None` | None (default), local or upload_or_local. KUMA_CAPTURE_PERSIST accepts the same strings; either local value is a hard automatic-upload veto. upload_or_local preserves consent checks and auto_upload=False, not a promise of upload. Both selectors are validated once before capture begins. |
 <!-- api-parameters:capture:end -->
+
+可通过 capture 的 integration 参数指定可信目录，目录包含 `manifest.json` 及声明的插桩、映射和工具文件。仅进入采集时才加载 Python 插桩。使用 `session.tool_registry.resolve(name)` 查询工具，用 `session.repair_prompt` 读取本地采集质量拒绝的接入指导。通过 from kuma.capture_v2.integration import IntegrationService 导入后，使用 `IntegrationService.validate(session.export(), integration=directory)` 离线重验。再次上传时传入相同目录以应用 JSON 映射。
 
 **Returns:** One-shot CaptureSession, supporting with/async with and stable capture_id.
 
@@ -801,8 +832,9 @@ Construct a one-shot local capture; prefer the capture() factory.
 | `task` | str | Required | Original nonblank task, 1..12000 characters; caller-supplied and not masked. |
 | `name` | str \| None | `None` | Transient display label, None or nonblank UTF-8 text up to256 characters. Decorators default to their function name; never archived or used as identity. |
 | `run_name` | str \| None | `None` | Exact safe grouping label, 1..200 characters without surrounding whitespace. Persisted and reused on upload; None omits it. Separate from name/Agent identity. |
-| `framework` | str \| None | `None` | existing, openai, langchain, langgraph or anthropic selects wiring. Anthropic requires the genai backend and client >=0.51.0,<3; spans from the client's built-in tracing are ignored as duplicates of the owned hook's span. None (default) uses instrument's selection, otherwise existing wiring. |
-| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `framework` | str \| None | `None` | existing, openai, langchain, langgraph, anthropic, openai_agents or google_adk selects wiring. Anthropic requires the genai backend and client >=0.51.0,<3; spans from the client's built-in tracing are ignored as duplicates of the owned hook's span. None (default) uses instrument's selection, otherwise existing wiring. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `integration` | str \| os.PathLike \| None | `None` | 显式指定可信集成目录。进入采集时执行清单声明的 Python 插桩。 |
 | `tracer_provider` | Any | `None` | Application-owned provider or None for the selected integration. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint external parent, or None for ~/.kuma-captures. |
@@ -1527,7 +1559,7 @@ policy. See the [unreleased error change notes](public-error-diagnostics.md).
 `from kuma.openai import OpenAI, AsyncOpenAI` adds only `client.capture(...)`.
 Constructors, provider URLs/keys/models, request options, responses, exceptions,
 retries and streaming close methods are inherited from the installed OpenAI SDK.
-Install `kuma-defuzex[capture-openai]`; base `import kuma` needs no OpenAI dependency.
+Install `kuma-defuzex[capture-genai-openai]` (or `kuma-defuzex[capture-openai]` with explicit `instrumentation_backend="openinference"`); base `import kuma` needs no OpenAI dependency.
 No module-global `openai` facade or Azure/realtime/entire-upstream compatibility is promised.
 
 #### OpenAI.capture / AsyncOpenAI.capture
@@ -1537,7 +1569,7 @@ No module-global `openai` facade or Azure/realtime/entire-upstream compatibility
 | --- | --- | --- | --- |
 | `task` | str | Required | Required original nonblank task, 1..12000 characters. Passed to capture(), not to the provider; retained unchanged by the span-only hook. |
 | `tracer_provider` | Any | `None` | Existing compatible OTel provider or None to reuse KUMA wiring/global compatible provider. External hooks are never replaced. |
-| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 | `repo_path` | str \| os.PathLike | `'.'` | Existing workspace path, default current directory; never scanned. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Existing disjoint local parent, or None for ~/.kuma-captures. Capture creates its managed subdirectory and saves on scope exit. |
 | `tools` | list[dict] \| None | `None` | Complete declared tool policies or None (unknown); [] declares no tools. Provider tools parameters are proposals, not executed tool evidence. |
@@ -1557,7 +1589,7 @@ entry also checks optional integration/storage. Original Agent exceptions and
 cancellation take priority over persistence failures. Export only after exit.
 
 Import/constructor/no-scope calls do not create KUMA capture files or upload.
-Entry explicitly enables/reuses the existing process-wide OpenInference hook;
+Entry enables/reuses the selected process-wide hook (GenAI by default);
 recording is context-local, **not filtered to this client**. Native and wrapped
 clients in the same scope are recorded once per observed invocation. Existing
 external hooks/exporters and the global provider are not replaced or uninstalled;
@@ -1616,6 +1648,7 @@ Already dispatched requests cannot be recalled.
 | `identifier` | str | Required | Existing saved cap_ ID, not a filename or URL. |
 | `repo_path` | str \| os.PathLike | `'.'` | Original local workspace; no repository scan. |
 | `storage_path` | str \| os.PathLike \| None | `None` | Original external capture parent, or default managed store. |
+| `integration` | str \| os.PathLike \| None | `None` | 仅在副本上重放本地 JSON 映射，沿用原上传授权。 |
 <!-- api-parameters:upload_capture:end -->
 
 Returns safe upload_status/error/uploaded_trace_id and upload_findings on local
@@ -1638,9 +1671,9 @@ Changed bindings conflict. Raw captures cannot use this automatic-upload recover
 <!-- api-parameters:instrument:start -->
 | Argument | Type | Required/default | Meaning |
 | --- | --- | --- | --- |
-| `framework` | str \| bool \| None | `None` | openai, langchain, langgraph or anthropic installs/reuses that integration. Anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. True reads KUMA_CAPTURE_FRAMEWORK; None does so only when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future KUMA default selection, without uninstalling existing hooks. |
+| `framework` | str \| bool \| None | `None` | openai, langchain, langgraph, anthropic, openai_agents or google_adk installs/reuses that integration. Anthropic requires genai and client >=0.51.0,<3; built-in client tracing spans are ignored as duplicates. True reads KUMA_CAPTURE_FRAMEWORK; None does so only when KUMA_INSTRUMENT is 1/true/TRUE/yes/YES. False clears the future KUMA default selection, without uninstalling existing hooks. |
 | `tracer_provider` | Any | `None` | Optional existing provider for the selected integration. Ownership and conflict rules are identical to capture's explicit framework option; user exporters and global providers are unchanged. |
-| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or legacy OpenInference; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
+| `instrumentation_backend` | str \| None | `None` | None inherits the selected backend or defaults to GenAI for a named framework; openinference and genai select one optional integration. GenAI requires its pinned extra. Newly owned GenAI handlers default to SPAN_ONLY when the content environment setting is absent; explicit NO_CONTENT and valid event/span modes are respected. External hooks and process environment are unchanged. Explicit existing wiring rejects a backend selector. |
 <!-- api-parameters:instrument:end -->
 
 

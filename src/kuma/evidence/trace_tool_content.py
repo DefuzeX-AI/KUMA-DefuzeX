@@ -22,6 +22,50 @@ TOOL_METADATA_KEYS = frozenset(
 )
 
 
+def recorded_tool_ids(attributes: dict) -> list:
+    """Read explicit top-level and ToolMessage result IDs without guessing."""
+    identities = []
+    if "gen_ai.tool.call.id" in attributes:
+        identities.append(attributes["gen_ai.tool.call.id"])
+    result = attributes.get("gen_ai.tool.call.result")
+    if isinstance(result, dict):
+        data = result.get("data") if result.get("type") == "tool" else result
+        if isinstance(data, dict) and "tool_call_id" in data:
+            identities.append(data["tool_call_id"])
+    return identities
+
+
+def execution_id(trace_id: str, span_id: str) -> str:
+    """Name a real recorded dispatch by its unique span, not a model proposal."""
+    return f"kuma-execution:{trace_id}:{span_id}"
+
+
+def callback_tool_message(attributes: dict, source: dict | None) -> dict | None:
+    """Recognize only the owned callback's typed and identity-bound ToolMessage."""
+    if source is None or source.get("run_type") != "tool":
+        return None
+    value = attributes.get("gen_ai.tool.call.result")
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"type", "data"}
+        or value["type"] != "tool"
+    ):
+        return None
+    data = value["data"]
+    if not isinstance(data, dict) or data.get("type") != "tool":
+        return None
+    identity = data.get("tool_call_id")
+    if (
+        isinstance(identity, str)
+        and identity
+        and all(value == identity for value in recorded_tool_ids(attributes))
+        and data.get("name") in (None, attributes.get("gen_ai.tool.name"))
+        and data.get("status") in ("success", "error")
+    ):
+        return data
+    return None
+
+
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Reject ambiguous JSON object keys without exposing tool values."""
     result: dict[str, Any] = {}

@@ -10,12 +10,28 @@ from pathlib import Path
 
 from ._capture_atif_content import _proposal, render_output, tool_identity_resolution
 from ._trace_admission import AdmissionError, admit, partition_source
+from .capture_v2.trace_mapping import normalize_trace
 from .errors import ValidationError
 from .repository.case_artifact_io import _unique_object
 
 MAX_BYTES = 8 * 1024 * 1024
 _MISSING = object()
 FIXES = {
+    "agent_input_ambiguous": "Pass one nonblank user text argument or configure @kuma.agent(input_parameter=...) for the actual user argument.",
+    "agent_reply_unsupported": "Return actual nonblank assistant text or use explicit AgentTrace for structured/streaming results. No reply is inferred.",
+    "agent_instrumentation_unavailable": "Install the selected capture extra and use compatible existing provider wiring; the original Agent result remains unchanged.",
+    "agent_capture_unavailable": "Inspect local capture configuration, masking and size limits; no incomplete observation is represented as complete evidence.",
+    "agent_aborted": "Retain the actual cancelled/interrupted recording; no final reply or successful terminal was inferred.",
+    "agent_nested_parent": "Use the outermost Agent recording: nested execution is collected by that active observation rather than duplicated in the nested trace.",
+    "agent_worker_incomplete": "Await submitted tools before leaving the Agent; unfinished work cannot prove execution.",
+    "agent_dispatch_missing": "A model tool response has no observed execution. Record the actual tool with @kuma.tool and propagate its Agent context.",
+    "agent_nested_capture_gap": "A nested Agent requested separate masking or instrumentation. Inspect its separate trace; the outer recording cannot claim complete execution evidence.",
+    "agent_raw_mode_required": "This local recording preserves raw content. Explicitly select redact_sensitive=False or --no-redact-sensitive for local checking; remote consent is separate.",
+    "agent_events_rejected": "Use kuma.agent_events.v1 with declared agent name/version and an ordered events array. Supply optional task only when it is actual scope; otherwise record the first user message.",
+    "agent_projection_invalid": "Recreate ATIF from the original Agent events using agent_events_to_atif. Preserve the recorded source, steps and tool links without edits.",
+    "agent_turn_boundary": "Record a real user message before starting a new turn. Resolve all recorded tool dispatches before the next user turn or explicit finish.",
+    "agent_turn_id_conflict": "When turn_id is supplied, use one stable ID for the actual turn; do not reuse an earlier turn ID or switch it within the same turn.",
+    "agent_identity_required": "Declare the actual Agent name and version as nonblank strings of at most 200 characters.",
     "capture_validation_rejected": "Validate the original saved capture with validate_capture. Preserve required metadata and privacy markers.",
     "observation_rejected": "Validate the complete protected observation export before upload; retain its original metadata and privacy markers.",
     "capture_projection_invalid": "Prepare the actual observation again with prepare_observation; preserve the recorded summary, spans, identity and inventory without editing them.",
@@ -44,6 +60,8 @@ FIXES = {
     "model_input_missing": "Record actual model input at its boundary, subject to your privacy rules.",
     "tool_arguments_missing": "Snapshot actual JSON arguments before dispatch. Empty objects are valid.",
     "tool_result_missing": "Record the actual completed result or an explicit failure. Never copy a proposal as output.",
+    "tool_result_blank": "Record the actual tool output. Only for a confirmed empty string return, declare result_empty=true with ok=true on the result (ATIF: result.extra).",
+    "raw_atif_requires_choice": "Export protected ATIF with last_atif() or agent_events_to_atif(source). Use --no-redact-sensitive for local raw checks. Only if authorized to send original content, set redact_sensitive=False on upload.",
     "tool_result_null": "The recorded result is null. Preserve it and verify the tool contract; do not invent a complete result.",
     "tool_result_partial": "Keep the partial marker. Capture a complete result next time if one was actually produced.",
     "tool_id_missing": "Record a stable call ID at dispatch and copy it to its real result.",
@@ -106,17 +124,61 @@ class _Check:
         }
 
 
-def _content(check, value, location, code):
+def _declared_empty(check, record, value, ok, location):
+    """Require an affirmative, consistent declaration for an intentional blank."""
+    if "result_empty" not in record:
+        return False
+    if (
+        record["result_empty"] is True
+        and ok is True
+        and isinstance(value, str)
+        and not value.strip()
+    ):
+        return True
+    check.add("tool_result_blank", location + "/result_empty")
+    return False
+
+
+def _content(check, value, location, code, *, empty=False):
     """Distinguish absent/null/partial content from observed false, zero and empty JSON."""
     if value is _MISSING:
         check.add(code, location)
     elif value is None:
         check.add("tool_result_null", location)
+    elif isinstance(value, str) and not value.strip() and not empty:
+        check.add("tool_result_blank", location)
 
 
-def _model(check, span, loc):
+def _tool_responses(value):
+    """Recognize explicit response coordinates only, without reading result content."""
+    messages = value.get("messages") if isinstance(value, dict) else value
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            if message.get("role") == "tool":
+                yield message.get("tool_call_id")
+            if message.get("type") == "function_call_output":
+                yield message.get("call_id")
+            parts = message.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if (
+                        isinstance(part, dict)
+                        and part.get("type") == "tool_call_response"
+                    ):
+                        yield part.get("id")
+
+
+def _model(check, span, loc, proposals_seen=None):
     """Check recorded input/reply and return whether output is only tool proposals."""
     fields = span["model_content"]
+    if proposals_seen and any(
+        isinstance(identity, str) and identity in proposals_seen
+        for identity in _tool_responses(fields["input"].get("value"))
+    ):
+        check.add("agent_dispatch_missing", loc + "/model_content/input")
+        proposals_seen.clear()
     if fields["input"]["status"] not in {"present", "redacted"}:
         check.add("model_input_missing", loc + "/model_content/input")
     failed = span["status"] == "error"
@@ -125,6 +187,8 @@ def _model(check, span, loc):
             check.add("reply_missing", loc + "/model_content/output")
         return False
     text, representation, proposals, reasons = render_output(fields["output"]["value"])
+    if proposals_seen is not None:
+        proposals_seen.update(call["tool_call_id"] for call in proposals)
     if not failed:
         if representation != "text" or reasons:
             check.add("reply_structured", loc + "/model_content/output")
@@ -133,7 +197,7 @@ def _model(check, span, loc):
     return representation == "text" and bool(proposals) and not _text(text)
 
 
-def _tool_span(check, span, loc, seen):
+def _tool_span(check, span, loc, seen, mapping=None):
     """Inspect actual same-span tool arguments/results, preserving explicit error semantics."""
     identity, conflict = tool_identity_resolution(span)
     key = (span["trace_id"], identity)
@@ -144,13 +208,15 @@ def _tool_span(check, span, loc, seen):
     elif key in seen:
         check.add("tool_id_duplicate", loc + "/attributes")
     seen.add(key)
-    if span["status"] not in {"ok", "error"}:
+    outcome = mapping.outcome_for(span) if mapping is not None else None
+    status = outcome.value if outcome is not None else span["status"]
+    if status not in {"ok", "error"}:
         check.add("tool_status_unknown", loc + "/status")
     for field, code in (
         ("arguments", "tool_arguments_missing"),
         ("result", "tool_result_missing"),
     ):
-        if field == "result" and span["status"] == "error":
+        if field == "result" and status == "error":
             continue
         if span["tool_content_status"][field] not in {"present", "redacted"}:
             check.add(code, loc + "/tool_content_status/" + field)
@@ -160,29 +226,48 @@ def _tool_span(check, span, loc, seen):
                 span["attributes"].get("gen_ai.tool.call.result", _MISSING),
                 loc + "/attributes/gen_ai.tool.call.result",
                 code,
+                empty=status == "ok"
+                and span["tool_content_status"]["result"] == "present",
             )
 
 
 def _observation_quality(
-    check, observation, span_locations, summary_location, activity_location
+    check,
+    observation,
+    span_locations,
+    summary_location,
+    activity_location,
+    *,
+    explicit_boundary=False,
+    mapping=None,
 ):
     """Inspect recorded capture boundaries using the supplied actual coordinates."""
     check.evidence_scope = "capture_model_tool_boundaries"
     activity, seen, models = False, set(), []
+    proposals_seen = (
+        set()
+        if explicit_boundary
+        and "user_blocked" not in observation["reasons"]
+        and not any("tool_content_status" in span for span in observation["spans"])
+        else None
+    )
     for span, loc in zip(observation["spans"], span_locations, strict=True):
         if "model_content" in span:
             activity = True
-            models.append(_model(check, span, loc))
+            models.append(_model(check, span, loc, proposals_seen))
         if "tool_content_status" in span:
             activity = True
-            _tool_span(check, span, loc, seen)
-    if not activity:
-        check.add("reply_missing", activity_location)
-    elif not models and observation["execution_status"] == "completed":
-        check.add("reply_unverified", activity_location)
-    if observation["execution_status"] == "completed" and models and all(models):
-        check.add("reply_missing", activity_location)
+            _tool_span(check, span, loc, seen, mapping)
+    if not explicit_boundary:
+        if not activity:
+            check.add("reply_missing", activity_location)
+        elif not models and observation["execution_status"] == "completed":
+            check.add("reply_unverified", activity_location)
+        if observation["execution_status"] == "completed" and models and all(models):
+            check.add("reply_missing", activity_location)
     reasons = set(observation["reasons"])
+    if mapping is not None and mapping.completion_unconfirmed:
+        reasons.add("trace_model_completion_unconfirmed")
     intentional = "user_blocked" in reasons and reasons <= {
         "user_blocked",
         "trace_attribute_not_allowlisted",
@@ -199,7 +284,7 @@ def _observation_quality(
         check.add("capture_gap", summary_location)
 
 
-def _capture(check, value, prefix="/observation"):
+def _capture(check, value, prefix="/observation", *, mapping=None):
     """Check admitted observation fields without creating identities or turns."""
     _observation_quality(
         check,
@@ -207,6 +292,7 @@ def _capture(check, value, prefix="/observation"):
         [f"{prefix}/spans/{index}" for index in range(len(value["spans"]))],
         prefix + "/capture_summary",
         prefix + "/spans",
+        mapping=mapping,
     )
 
 
@@ -285,7 +371,7 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-def _known_outcome(result):
+def _known_outcome(result, mapping=None):
     """Read confirmed outcome coordinates, refusing conflicting or malformed declarations."""
     extra = _object(result.get("extra"))
     values = []
@@ -294,7 +380,15 @@ def _known_outcome(result):
     execution = _object(_object(extra.get("abb")).get("tool_execution"))
     if "ok" in execution:
         values.append(execution["ok"])
-    status = _object(_object(extra.get("kuma")).get("source_span")).get("status")
+    source = _object(_object(extra.get("kuma")).get("source_span"))
+    outcome = mapping.outcome_for(source) if mapping is not None and source else None
+    if outcome is not None:
+        identity, conflict = tool_identity_resolution(source)
+        if conflict or not identity or identity != result.get("source_call_id"):
+            return None
+        if outcome.value not in {"ok", "error"}:
+            return None
+    status = outcome.value if outcome is not None else source.get("status")
     if status in ("ok", "error"):
         values.append(status == "ok")
     if values and all(type(v) is bool and v is values[0] for v in values):
@@ -344,7 +438,7 @@ def _serialized_message(message):
     )
 
 
-def _atif_results(check, step, loc, calls, results):
+def _atif_results(check, step, loc, calls, results, mapping):
     """Compare explicit result references with preceding calls in one trajectory scope."""
     for number, result in enumerate(step.get("observation", {}).get("results", [])):
         pos = loc + f"/observation/results/{number}"
@@ -354,16 +448,28 @@ def _atif_results(check, step, loc, calls, results):
         if identity in results:
             check.add("tool_id_duplicate", pos)
         results.add(identity)
-        outcome = _known_outcome(result)
+        outcome = _known_outcome(result, mapping)
         if outcome is None:
             check.add("tool_status_unknown", pos + "/extra")
+        extra = _object(result.get("extra"))
+        declared = _declared_empty(
+            check, extra, result.get("content"), outcome, pos + "/extra"
+        )
         if outcome is False:
             continue
+        span = _object(_object(extra.get("kuma")).get("source_span"))
+        recorded = (
+            mapping is not None
+            and _object(span.get("tool_content_status")).get("result") == "present"
+            and _object(span.get("attributes")).get("gen_ai.tool.call.result")
+            == result.get("content")
+        )
         _content(
             check,
             result.get("content", _MISSING),
             pos + "/content",
             "tool_result_missing",
+            empty=outcome is True and (recorded if span else declared),
         )
 
 
@@ -424,7 +530,7 @@ def _atif_capture_quality(check, value, location):
 
     capture = _object(_object(value.get("extra")).get("kuma_capture"))
     if capture.get("schema_version") != "kuma.capture_atif.v1":
-        return
+        return None, None
     prefix = location + "/extra/kuma_capture"
     try:
         pairs = list(_atif_capture_spans(value, capture, location))
@@ -435,24 +541,172 @@ def _atif_capture_quality(check, value, location):
         )
     except Exception:
         check.add("capture_projection_invalid", prefix)
-        return
+        return None, None
+    mapping = normalize_trace(observation["spans"], capture.get("instrumentation"))
     _observation_quality(
         check,
         observation,
         [loc for _, loc in pairs],
         prefix + "/observation_metadata/capture_summary",
         prefix + "/observation_metadata",
+        mapping=mapping,
     )
     _check_capture_step_messages(check, value, location)
     for index, record in enumerate(capture["unmapped_spans"]):
         if record.get("reason") == "tool_association_unavailable":
             check.add("tool_result_orphan", prefix + f"/unmapped_spans/{index}")
-    return observation["execution_status"]
+    return observation["execution_status"], mapping
 
 
-def _atif(check, value, location=""):
+def _check_agent_recording(check, document, mode):
+    """Admit closed recording diagnostics and optional actual owned observation."""
+    from .agent_trace import AGENT_RECORDING_ISSUES
+    from .trajectory_privacy import local_observation
+
+    if "content_privacy" in document and document["content_privacy"] != "raw":
+        check.add("agent_events_rejected", "/content_privacy")
+    if mode and document.get("content_privacy") == "raw":
+        check.add("agent_raw_mode_required", "/content_privacy")
+    issues = document.get("issues", [])
+    if not isinstance(issues, list) or any(
+        not isinstance(issue, str) or issue not in AGENT_RECORDING_ISSUES
+        for issue in issues
+    ):
+        check.add("agent_events_rejected", "/issues")
+    else:
+        for index, issue in enumerate(issues):
+            check.add(issue, f"/issues/{index}")
+    if check.findings or "observation" not in document:
+        return
+    try:
+        observation = document["observation"]
+        local_observation(observation, redact_sensitive=False)
+        kinds = [event.get("event") for event in document["events"]]
+        if document.get("content_privacy") != observation.get(
+            "content_privacy"
+        ) or kinds not in (
+            ["user_message", "assistant_message", "turn_finished"],
+            ["user_message", "turn_finished"],
+        ):
+            raise ValidationError("Observed recording boundary is invalid")
+    except Exception:
+        check.add("agent_projection_invalid", "/observation")
+        return
+    _observation_quality(
+        check,
+        observation,
+        [f"/observation/spans/{i}" for i in range(len(observation["spans"]))],
+        "/observation/capture_summary",
+        "/observation/spans",
+        explicit_boundary=True,
+        mapping=normalize_trace(observation["spans"], document.get("instrumentation")),
+    )
+
+
+def _check_agent_source(check, document, mode):
+    """Run existing native admission and quality with optional observed terminals."""
+    from .agent_trace import _native_source
+    from .trajectory_atif import _agent_identity_errors
+
+    if isinstance(document, dict):
+        _check_agent_recording(check, document, mode)
+        if check.findings:
+            return None, False
+        for field in _agent_identity_errors(document.get("agent")):
+            check.add("agent_identity_required", "/agent/" + field)
+        if check.findings:
+            return None, True
+        if not isinstance(document.get("events"), list) or not document["events"]:
+            check.add("agent_events_rejected", "/events")
+            return None, True
+
+    try:
+        source, native = _native_source(document)
+    except ValidationError:
+        check.add("agent_events_rejected", "/")
+        return None, True
+    if not _text(native["task"]):
+        check.add("task_missing", "/task")
+        return None, True
+    try:
+        _, quality, prefix, _ = admit(native, redact_sensitive=mode)
+    except AdmissionError as error:
+        check.add(error.stage + "_rejected", "/")
+        return None, True
+    check.native_prefix = prefix
+    _events(check, quality, agent_turns=True)
+    return source, False
+
+
+def _atif_agent_events_quality(check, value, location):
+    """Verify converted source lineage using the same original native checker."""
+    from ._json_values import canonical_text
+    from .agent_trace import _project
+
+    extra = _object(value.get("extra"))
+    if "kuma_agent_events" not in extra:
+        return None
+    prefix = location + "/extra/kuma_agent_events"
+    source_check = _Check()
+    source, _ = _check_agent_source(source_check, extra["kuma_agent_events"], False)
+    for finding in source_check.findings:
+        check.add(finding["code"], prefix + finding["location"])
+    if source is None or source_check.findings:
+        return None
+    if canonical_text(_project(source), ascii=False) != canonical_text(
+        value, ascii=False
+    ):
+        check.add("agent_projection_invalid", location or "/")
+        return None
+    last = source["events"][-1]
+    if last["event"] == "turn_finished" and last.get("terminal_state") == "FAILED":
+        return "failed"
+    return None
+
+
+def _raw_agent_blocked(check, value, location, allow_raw):
+    """Give the same raw-mode advice before protected admission and after partition recovery."""
+    if (
+        not allow_raw
+        and _object(_object(value.get("extra")).get("kuma_agent_events")).get(
+            "content_privacy"
+        )
+        == "raw"
+    ):
+        check.add(
+            "raw_atif_requires_choice",
+            location + "/extra/kuma_agent_events/content_privacy",
+        )
+        return True
+    return False
+
+
+def _atif(check, value, location="", *, allow_raw=False):
     """Check ATIF call/result relationships per declared trajectory scope."""
-    execution = _atif_capture_quality(check, value, location)
+    if _raw_agent_blocked(check, value, location, allow_raw):
+        return
+    _atif_node(check, value, location)
+    for index, child in enumerate(value.get("subagent_trajectories") or []):
+        _atif(
+            check,
+            child,
+            location + f"/subagent_trajectories/{index}",
+            allow_raw=allow_raw,
+        )
+
+
+def _atif_node(check, value, location):
+    """Keep outcome and call identities local to one admitted node."""
+    execution, mapping = _atif_capture_quality(check, value, location)
+    agent_execution = _atif_agent_events_quality(check, value, location)
+    if mapping is None and not check.findings:
+        recorded = _object(_object(value.get("extra")).get("kuma_agent_events"))
+        if "observation" in recorded:
+            mapping = normalize_trace(
+                recorded["observation"]["spans"], recorded.get("instrumentation")
+            )
+    if agent_execution is not None:
+        execution = agent_execution
     check.evidence_scope = "atif_conversation_and_tools"
     calls, results = {}, set()
     _atif_turn(check, value, location, execution)
@@ -467,11 +721,9 @@ def _atif(check, value, location=""):
             if identity in calls:
                 check.add("tool_id_duplicate", loc + f"/tool_calls/{number}")
             calls[identity] = loc + f"/tool_calls/{number}"
-        _atif_results(check, step, loc, calls, results)
+        _atif_results(check, step, loc, calls, results, mapping)
     for identity in (key for key in calls if key not in results):
         check.add("tool_call_unresolved", calls[identity])
-    for index, child in enumerate(value.get("subagent_trajectories") or []):
-        _atif(check, child, location + f"/subagent_trajectories/{index}")
 
 
 def _atif_turn(check, value, location, execution):
@@ -516,13 +768,18 @@ def _event_result(check, event, loc, identity, calls, results):
     if identity in results and identity is not None:
         check.add("tool_id_duplicate", loc)
     results.add(identity)
+    declared = _declared_empty(check, event, event.get("result"), event.get("ok"), loc)
     if "output_excerpt" in event:
         if not _text(event["output_excerpt"]) or "result" in event:
             raise ValueError
         check.add("tool_result_partial", loc + "/output_excerpt")
     elif event.get("ok") is not False:
         _content(
-            check, event.get("result", _MISSING), loc + "/result", "tool_result_missing"
+            check,
+            event.get("result", _MISSING),
+            loc + "/result",
+            "tool_result_missing",
+            empty=declared,
         )
 
 
@@ -601,7 +858,101 @@ def _native_completion(check, events):
         check.add("terminal_missing", check.native_prefix + f"/{start}")
 
 
-def _events(check, value):
+class _AgentTurn:
+    """Track one actual conversation turn; native call/result validation remains shared."""
+
+    def __init__(self, check):
+        """Initialize bounded turn state and previously declared turn IDs."""
+        self.check = check
+        self.start = None
+        self.acted = self.reply = False
+        self.identity = None
+        self.seen = set()
+        self.pending = {}
+        self.user_seen = False
+
+    def close(self, *, reply_required):
+        """Close the observed turn without inventing an assistant response or terminal."""
+        if reply_required and not self.reply:
+            self.check.add("reply_missing", self.start)
+        for loc in self.pending.values():
+            self.check.add("agent_turn_boundary", loc)
+        self.start = self.identity = None
+        self.acted = self.reply = False
+        self.pending.clear()
+
+    def bind(self, event, loc):
+        """Bind explicit turn metadata without inventing missing coordinates."""
+        if "turn_id" not in event:
+            return
+        identity = event["turn_id"]
+        if not _text(identity) or (
+            self.identity is not None and identity != self.identity
+        ):
+            self.check.add("agent_turn_id_conflict", loc + "/turn_id")
+        elif self.identity is None:
+            if identity in self.seen:
+                self.check.add("agent_turn_id_conflict", loc + "/turn_id")
+            self.identity = identity
+            self.seen.add(identity)
+
+    def on_user(self, event, loc):
+        """Treat consecutive unacted user messages as supplements, not invented replies."""
+        if self.start is not None and self.acted:
+            self.close(reply_required=True)
+        if self.start is None:
+            self.start = loc
+        self.user_seen = True
+        self.bind(event, loc)
+
+    def on_action(self, event, loc, role):
+        """Require user context and keep tool execution distinct from final reply text."""
+        if self.start is None:
+            self.check.add("agent_turn_boundary", loc)
+            return
+        self.bind(event, loc)
+        if event["event"] == "turn_finished":
+            state = event.get("terminal_state")
+            if state not in ("COMPLETED", "FAILED"):
+                self.check.add("native_event_fields_invalid", loc)
+                return
+            self.close(reply_required=state == "COMPLETED")
+        elif role in ("agent", "assistant"):
+            self.acted = self.reply = True
+        else:
+            self.acted, self.reply = True, False
+            identity = event.get("tool_call_id")
+            if _text(identity):
+                if event["event"] == "tool_call":
+                    self.pending[identity] = loc
+                elif self.pending.pop(identity, None) is None:
+                    self.check.add("agent_turn_boundary", loc)
+
+
+def _agent_completion(check, events):
+    """Apply the optional-terminal Agent conversation boundary to native records."""
+    turn = _AgentTurn(check)
+    for index, event in enumerate(events):
+        loc = check.native_prefix + f"/{index}"
+        kind = event["event"]
+        if kind in _MESSAGE_ROLES or kind == "message":
+            check.evidence_scope = "native_messages_and_tools"
+            role = _native_message(check, event, loc)
+            if role == "user":
+                turn.on_user(event, loc)
+            elif role in {"agent", "assistant"}:
+                turn.on_action(event, loc, role)
+            elif role == "system" and turn.start is not None:
+                turn.bind(event, loc)
+        elif kind in {"tool_call", "tool_result", "turn_finished"}:
+            turn.on_action(event, loc, None)
+    if not turn.user_seen:
+        check.add("task_missing", check.native_prefix or "/")
+    if turn.start is not None:
+        turn.close(reply_required=True)
+
+
+def _events(check, value, *, agent_turns=False):
     """Inspect every native event; tool evidence never certifies a conversational reply.
 
     Unknown application events remain legal generic upload data, but each gets a
@@ -630,7 +981,10 @@ def _events(check, value):
         check.add("tool_call_unresolved", calls[identity][0])
     if not known:
         check.add("events_uninterpreted", check.native_prefix or "/")
-    _native_completion(check, events)
+    if agent_turns:
+        _agent_completion(check, events)
+    else:
+        _native_completion(check, events)
 
 
 def _event_quality(check, events, prefix, redact_sensitive=True, submission=None):
@@ -643,7 +997,7 @@ def _event_quality(check, events, prefix, redact_sensitive=True, submission=None
         except Exception:
             check.add("atif_events_require_source", prefix or "/")
             return True
-        _atif(check, source)
+        _atif(check, source, allow_raw=not redact_sensitive)
         # Findings refer to recorded partition fields, not an invented
         # top-level ATIF source in this bundle/submission.
         for finding in check.findings:
@@ -675,8 +1029,43 @@ def _event_quality(check, events, prefix, redact_sensitive=True, submission=None
         _events(check, {"events": events})
 
 
+def _admitted_quality(
+    check,
+    kind,
+    quality,
+    prefix,
+    value,
+    redact_sensitive,
+    capture_result,
+    capture_requirements,
+):
+    """Inspect the already admitted standard source without duplicating admission."""
+    if kind == "capture":
+        _check_capture_atif(check, quality, capture_result, capture_requirements)
+    elif kind == "observation":
+        _capture(check, quality, "")
+    elif kind == "atif":
+        _atif(check, quality, allow_raw=redact_sensitive is False)
+    else:
+        return _event_quality(
+            check,
+            quality["events"],
+            prefix,
+            redact_sensitive is not False,
+            value
+            if value.get("schema_version") == "kuma.trajectory_submission.v1"
+            else None,
+        )
+    return False
+
+
 def _analyze(
-    value, *, redact_sensitive=None, capture_result=None, capture_requirements=None
+    value,
+    *,
+    redact_sensitive=None,
+    capture_result=None,
+    capture_requirements=None,
+    agent_result=None,
 ):
     """Admit with actual SDK functions before extra quality checks; never repair input."""
     check, kind = _Check(), "unknown"
@@ -695,6 +1084,10 @@ def _analyze(
                 return check.report("events", True)
             if not isinstance(value, dict):
                 raise ValueError
+            from .agent_trace import AGENT_EVENTS_SCHEMA
+
+            if value.get("schema_version") == AGENT_EVENTS_SCHEMA:
+                return _check_agent_events(check, value, redact_sensitive, agent_result)
             if (
                 value.get("schema_version")
                 not in {
@@ -711,29 +1104,23 @@ def _analyze(
             ):
                 check.add("format_unsupported", "/")
                 return check.report(kind, True)
+            if _raw_agent_blocked(check, value, "", redact_sensitive is False):
+                return check.report("atif", True)
             kind, quality, prefix, check.admission_scope = admit(
                 value, redact_sensitive=redact_sensitive
             )
             check.native_prefix = prefix
-            if kind == "capture":
-                _check_capture_atif(
-                    check, quality, capture_result, capture_requirements
-                )
-            elif kind == "observation":
-                _capture(check, quality, "")
-            elif kind == "atif":
-                _atif(check, quality)
-            else:
-                if _event_quality(
-                    check,
-                    quality["events"],
-                    prefix,
-                    redact_sensitive is not False,
-                    value
-                    if value.get("schema_version") == "kuma.trajectory_submission.v1"
-                    else None,
-                ):
-                    return check.report(kind, True)
+            if _admitted_quality(
+                check,
+                kind,
+                quality,
+                prefix,
+                value,
+                redact_sensitive,
+                capture_result,
+                capture_requirements,
+            ):
+                return check.report(kind, True)
     except AdmissionError as error:
         check = _Check()
         check.add(error.stage + "_rejected", "/")
@@ -747,11 +1134,41 @@ def _analyze(
     return check.report(kind)
 
 
+def _check_agent_events(check, document, redact_sensitive, result):
+    """Generate and validate the exact standard ATIF used by the local converter."""
+    from .agent_trace import _project
+
+    mode = (
+        (document.get("content_privacy") != "raw")
+        if redact_sensitive is None
+        else redact_sensitive
+    )
+    check.admission_scope = (
+        "agent_events_default_source" if mode else "agent_events_raw_source_only"
+    )
+    source, invalid = _check_agent_source(check, document, mode)
+    if source is None or check.findings:
+        return check.report("agent_events", invalid)
+    try:
+        atif = _project(source)
+    except ValidationError:
+        check.add("agent_projection_invalid", "/observation/spans")
+        return check.report("agent_events")
+    checked = _analyze(atif, redact_sensitive=mode)
+    for finding in checked["findings"]:
+        check.add(finding["code"], "/converted_atif" + finding["location"])
+    if not checked["exit_code"] and result is not None:
+        result.append(atif)
+    return check.report("agent_events", checked["exit_code"] == 2)
+
+
 def _check_capture_atif(check, document, result, requirements):
     """Require the actual converted ATIF submission to pass the same local gate."""
     from .trajectory_capture import _prepare_capture_atif
 
-    _capture(check, document["observation"])
+    observation = document["observation"]
+    mapping = normalize_trace(observation["spans"], document["instrumentation"])
+    _capture(check, observation, mapping=mapping)
     if check.findings:
         return
     mode = check.admission_scope == "capture_default_preflight"

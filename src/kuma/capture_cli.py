@@ -163,7 +163,8 @@ def cmd_capture_upload(args: Any) -> int:
     result = upload_capture(
         args.capture_id, repo_path=args.repo_path, storage_path=args.storage_path
     )
-    print(json.dumps(result))
+    # Keep the full repair instructions available to SDK callers only.
+    print(json.dumps({k: v for k, v in result.items() if k != "repair_prompt"}))
     return 0 if result["upload_status"] == "uploaded" else 2
 
 

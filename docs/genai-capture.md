@@ -1,13 +1,48 @@
-# Optional GenAI capture and OpenInference compatibility
+# GenAI capture and OpenInference compatibility
+
+## Trusted local integrations and offline repair
+
+Start with [the Agent decorator](custom-agent.md#one-decorator-agent) or a
+built-in adapter. Use a local integration only to fill a verified gap.
+
+```python
+from kuma.capture_v2.integration import IntegrationService
+
+instructions = IntegrationService.initialize()
+# Given a saved capture dictionary and a reviewed local directory:
+report = IntegrationService.validate(document, integration=directory)
+if report["findings"]:
+    print(report.get("repair_prompt", "Inspect the local findings."))
+```
+
+The v1 manifest names optional mapping JSON, tool definitions and Python
+instrumentation. Offline replay reads declared JSON only. It does not import
+the plugin, call an Agent, upload or run Judge. A mapping cannot recover
+omitted evidence. For new recording, use
+`kuma.capture(task, integration=directory, persist="local")` **only with trusted
+code**. That explicitly runs the manifest's Python plugin with your privileges.
+Review the plugin and its dependencies first. No discovery or sandbox is provided.
+Declare only capabilities missing from the selected adapter. Recheck actual
+arguments, results, failures and call IDs against the execution before sharing.
+To retry an authorized upload using the same JSON mapping, pass the same
+`integration=directory` to `kuma.upload_capture`. Existing consent rules apply.
+
+## Choose a backend
 
 Supported GenAI
-integrations are OpenAI, LangChain, LangGraph and the bounded Anthropic Messages
-integration described below. These integrations are available in the 0.11 series.
+integrations are OpenAI, OpenAI Agents SDK, Google ADK, LangChain, LangGraph and the bounded Anthropic Messages
+integration described below. OpenAI Agents SDK and Google ADK require their
+own optional extras in 0.11.9.
 
 Install the matching `capture-genai-openai`, `capture-genai-langchain` or
 `capture-genai-langgraph` extra, or `capture-genai-anthropic` for Anthropic. These pin OpenTelemetry GenAI instrumentors
-and utilities to 1.3b0. The existing capture extras and default OpenInference
-backend remain unchanged. Base KUMA still supports Python 3.10 and does not
+and utilities to 1.3b0. New selections prefer GenAI. KUMA reuses owned hooks
+and retains OpenInference when only that backend is installed.
+For OpenInference, keep the matching `capture-openai`, `capture-langchain` or
+`capture-langgraph` extra and pass `instrumentation_backend="openinference"`
+to `capture`, `instrument` or the OpenAI client's `capture`. No backend is
+installed implicitly when neither a framework nor a selection is provided.
+Missing dependencies raise a configuration error without switching backends. Base KUMA still supports Python 3.10 and does not
 import these optional packages at ordinary import time.
 
 ```python
@@ -31,7 +66,7 @@ work. No constructor, import or backend selection starts an Agent or Judge.
 
 `instrument("openai", instrumentation_backend="genai")` selects a reusable
 process hook for later capture scopes. An explicit backend selects that backend;
-omission inherits an existing selection or the legacy OpenInference default.
+omission follows the selection and installed-backend rules above.
 Explicit `framework="existing"`, or an explicit provider without a framework,
 keeps application-owned wiring. `existing` rejects an explicit backend selector.
 `instrument(False)` only clears the future selection, not installed hooks.
@@ -98,13 +133,103 @@ ATIF conversion preserves source and gaps, converts recorded native tool-call
 proposals, and associates results only by recorded relationships. A tools schema
 does not prove a tool ran. Unknown or uninstrumented work remains unknown.
 
+## Capture-specific trace mapping
+
+Only finalized KUMA Capture documents and their source-backed ATIF projections
+use these additional checks. Classic Case/Run evidence, standalone observations
+and third-party ATIF keep their existing contracts. Mapping reads bounded span
+data, leaving the original status, IDs, model content and serialized source intact.
+
+For KUMA-owned LangChain and LangGraph captures, the GenAI 1.3b0 callback can
+record a ToolMessage outcome in `kuma.langchain.tool.status` on an actual
+`execute_tool` span. This reserved execution field cannot be changed by a mask.
+An explicit success or error can resolve an unset OTel status. A missing signal
+does not imply success, and conflicting statuses block preflight. The same
+rule applies to a converted result only with its matching source call ID.
+Separate tool executions are never merged based on their call ID.
+
+## OpenAI Agents SDK and Google ADK
+
+Select one framework per capture. The Python examples assume the application
+already owns the agent, model client and provider. To keep an experiment local,
+use a local endpoint and configure framework exporters separately. KUMA does not
+replace application processors or turn off the Agents SDK's default cloud exporter.
+
+| Install extra | Capture framework | Adapter target |
+| --- | --- | --- |
+| `capture-genai-openai-agents` | `openai_agents` | openai-agents 0.29.0, OpenAI Chat Completions, OTel GenAI 1.3b0 |
+| `capture-genai-google-adk` | `google_adk` | google-adk 2.17.1, telemetry schema 2, FunctionTool |
+
+```python
+with kuma.capture(task, framework="openai_agents", auto_upload=False) as session:
+    result = await Runner.run(agent, task)
+
+trajectory = kuma.capture_to_atif(session.export())
+```
+
+The Agents adapter uses one OTel processor for workflow, agent and tool spans.
+It shares the OpenAI client hook for chat. The SDK function call ID callback
+identifies a request. The dispatch return establishes completion independently.
+An existing application-owned processor should use `framework="existing"`
+without installing another copy. It may lack these additional signals.
+
+For ADK, configure an application-owned global OTel SDK TracerProvider before
+creating the runner. To retain model and tool bodies, opt in to
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` before importing
+ADK. Only do so when retaining that content is appropriate. Then use
+`kuma.capture(task, framework="google_adk", auto_upload=False)` around the entire
+async event loop. ADK's own tracer supplies model and tool spans. The Capture
+copy maps `generate_content` to `chat` before body extraction and retains
+`kuma.original_operation`. An ADK merged response event stays in the tree as
+`kuma.adk.merged_tools`. The original OTel spans are unchanged.
+
+The extra completion markers describe actual function returns. Missing
+evidence, suppressed content and conflicts can still block local preflight.
+These pinned adapters use version-specific dispatch APIs. Recheck them before
+upgrading. Saved traces do not acquire missing IDs retroactively.
+
+## Agent identity
+
+Local ATIF export and upload preparation use the same identity rules. With the
+KUMA-owned LangChain / LangGraph GenAI integration, name the agent and pass the
+application release in invocation metadata. For example, given a chat model:
+
+```python
+from langchain.agents import create_agent
+from kuma import capture, capture_to_atif
+
+agent = create_agent(model, name="calculator")
+with capture("Add 2 and 3", framework="langgraph", auto_upload=False) as session:
+    agent.invoke(
+        {"messages": [("user", "Add 2 and 3")]},
+        config={"metadata": {"agent_version": "1.2.0"}},
+    )
+trajectory = capture_to_atif(session.export())
+```
+
+The existing callback supplies the agent name. For a named top-level agent the
+adapter also accepts `gen_ai.agent.version` in metadata. If both version keys are
+present, they must agree. A plain graph's workflow name and a run label do not
+identify an agent. For a native graph, declare `agent_name` and `agent_version` in
+invocation metadata when the graph actually represents an agent.
+
+- Passing both `agent_name` and `agent_version` to `capture_to_atif` overrides the
+  identity for that export only (`agent.extra.identity_source = caller_declaration`).
+- Otherwise a single native `invoke_agent` span, parentless or directly under a
+  recorded root workflow in the same trace, can provide
+  `gen_ai.agent.name` and `gen_ai.agent.version` (`root_agent_span`). This also
+  works with an existing OTel provider. A missing or unusable version becomes
+  `unknown`, marked by `agent.extra.version_source = unknown`.
+- Without a usable root name, or with multiple root agent spans, the fallback is
+  `KUMA capture exporter` and the recorded SDK version (`capture_recorder`).
+  No child, model, workflow, package version or display name fills in an identity.
+
 ## Anthropic client boundary
 
 Install `kuma-defuzex[capture-genai-anthropic]` and use
 `capture(task, framework="anthropic", instrumentation_backend="genai")` or
-`instrument("anthropic", instrumentation_backend="genai")`. An omitted backend
-without an existing GenAI selection, or explicit OpenInference, is rejected for
-this new framework; old framework defaults do not change. There is no KUMA
+`instrument("anthropic", instrumentation_backend="genai")`. Anthropic uses GenAI by default.
+An explicit or inherited OpenInference selection is unsupported for Anthropic. There is no KUMA
 Anthropic client replacement or new model-forwarding endpoint.
 
 The supported client range is **anthropic>=0.51.0,<3**, tested on 0.125.0,
@@ -133,7 +258,7 @@ requires acknowledged user_rules_v1 consent; installing the extra grants nothing
 ## Local graph budget note (0.11.3)
 
 Observation collection prioritizes model/tool evidence over repeated chain state
-within the unchanged 5 MiB cap. Backend selection remains explicit; GenAI cannot
+within the unchanged 5 MiB cap. GenAI cannot
 prove that uninstrumented model calls did not occur. Compare retained counts and
 body statuses with actual execution. See [budgeting large graphs](observation.md#budgeting-large-graphs-0113)
 for the separate 4 MiB prepared-bundle limit and 3 MiB collection headroom.

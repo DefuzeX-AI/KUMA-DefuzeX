@@ -2,6 +2,115 @@
 
 [English](custom-agent.md) · [API 参考](api-reference.zh-CN.md) · [评审与恢复](trajectory-platform.md)
 
+<a id="one-decorator-agent"></a>
+
+## 一个装饰器接入 Agent
+
+普通同步或异步 Python 函数接收真实用户文本并返回最终文本时，直接加
+`@kuma.agent`，实际工具函数可加 `@kuma.tool`。不修改业务调用，运行
+`python examples/agent_decorator.py` 可离线验证。
+
+原返回值和异常不变。`last_trace()` 返回当前调用上下文最后一次录制的独立 JSON
+（尚未调用时为 None），`last_atif()` 检查并导出标准 ATIF。异步任务内分别读取。
+返回前会自动检查证据，缺失时提示安全错误码、位置和修法。装饰器不写文件、不联网、
+不登录、不上传、不付费。原始内容保留在内存，保存会产生明文。
+`document = answer.last_atif()` 默认生成受保护副本，不改变原始记录。保护仅覆盖可识别的敏感模式，
+请检查后再调用 `client.trajectory().upload_atif(document, requirements)`。
+旧原文导出可用 `agent_events_to_atif(document["extra"]["kuma_agent_events"])` 重新生成副本。
+仅在有权使用原文时，显式调用 `last_atif(redact_sensitive=False)`，
+用 `kuma check-trace FILE --no-redact-sensitive` 本地检查，上传时另传 `redact_sensitive=False`。
+
+确认工具成功且返回空字符串时可用 `trace.tool_result(cid, ok=True, result="", result_empty=True)`。
+自动采集保留实际返回证据。手写事件仅在确认实际返回空白字符串时，
+保留原字符串并在结果事件声明 `ok: true` 和 `result_empty: true`（ATIF 两项均在
+`observation.results[i].extra`）。漏采不能标为空返回。false、0 和真实失败仍按原义记录。
+
+默认复用可用的原生 OpenAI 采集。安装 `pip install "kuma-defuzex[capture-genai-openai]"`，
+保留原生 `from openai import OpenAI`。纯 Python 或已有采集可用
+`@kuma.agent(framework="existing")`。缺依赖会提示安装，不假定模型调用已采集。
+默认使用实际传入的 `question` 或唯一业务参数，否则指定
+`input_parameter="prompt"`。输入不明确或返回类型不支持会提示，不猜测。
+现有 span 遮罩和 block 生效，显式输入及最终返回不是 span 属性。普通嵌套函数的调用
+归外层记录，应导出外层；独立遮罩或采集配置将隔离并提示外层缺口。不把未关联的模型提议当成已执行工具。
+
+Agent 内普通 `ThreadPoolExecutor.submit`（含继承该方法的子类）、`map` 和 asyncio
+线程池会传递录制与屏蔽状态。KUMA 临时包装标准提交方法，重叠调用全部结束后恢复，
+不额外复制应用上下文。返回前请等待任务完成。确认未启动就取消的任务不会虚构执行，
+直接提交但未等完的工具会提示缺口。裸线程、预先绑定的提交方法、进程、子解释器和其他执行器
+不在保证范围。同进程自定义线程可在提交时为每个任务单独传递 `copy_context().run`。
+仅凭对话无法发现所有漏采。
+
+仅安装 OpenInference 的旧环境仍然可用。缺失证据时，可用
+`from kuma.capture_v2.integration import IntegrationService`，调用
+`IntegrationService.validate(document, integration=directory)` 离线复查，仅重放 JSON。
+只有显式指定 `capture(..., integration=directory)` 实时采集时才加载清单声明的 Python
+代码。它以你的权限运行，请先审查并只用可信目录。见[接入及修复指南](genai-capture.md)。
+
+<a id="framework-free-agent-events"></a>
+
+## 不依赖框架的自研 Agent 接入
+
+```python
+import kuma
+
+trace = kuma.AgentTrace(agent_name="inventory", agent_version="1")
+trace.user("Check stock")
+call_id = trace.tool_call("lookup", {"sku": "A"})
+# Execute your existing tool here; record the actual result.
+trace.tool_result(call_id, result=17, ok=True)
+trace.assistant("17 left")
+atif = trace.to_atif()
+```
+
+上例为合成数据。运行 `python examples/custom_agent_events.py` 可实际离线执行工具并验证。
+无需框架、OpenTelemetry、密钥、联网或自动上传。纯对话只需 `user()`、`assistant()`。
+`task` 可省略，以第一条真实用户消息为任务范围；显式提供则原样保留。Agent 名称和版本
+必须非空且各不超过 200 字符。可保留 `sample`、`tools`、`limitations`、`session_id`、
+`trajectory_id`、`extra`；`system()` 记录真实系统信息，`record(event)` 可接入已有原生事件。
+工具实际开始时记录 `tool_call()`，返回真实已提供的 ID 或本地新 ID；实际结束时用同一个
+ID 调用 `tool_result()`。异常可用 `ok=False`、安全 `error_code`，不伪造结果。零、false、
+空 JSON 等真实结果可记录。`finish()` 可选，只写实际观察到的终态。连续 user 在 Agent
+尚未行动时可作为同轮补充；回复或显式终态后新 user 开始新轮。工具须在所属轮完成，
+显式 `turn_id` 须一致；同轮多个工具可反序返回，必须按 ID 关联。
+
+其他语言直接生成 UTF-8 JSON：
+
+```json
+{
+  "schema_version": "kuma.agent_events.v1",
+  "agent": {"name": "inventory", "version": "1"},
+  "events": [
+    {"event": "user_message", "message": "Check stock"},
+    {"event": "tool_call", "tool": "lookup", "arguments": {"sku": "A"}, "tool_call_id": "call-1"},
+    {"event": "tool_result", "tool": "lookup", "tool_call_id": "call-1", "ok": true, "result": 17},
+    {"event": "assistant_message", "message": "17 left"}
+  ]
+}
+```
+
+JSON 中调用 ID 必填。可按实际补充 `task` 及上述元数据。`trace.export()` 返回原始本地 JSON，
+保存前请确认明文安全。运行 `kuma check-trace trace.json --json` 可获得安全错误码、位置和修复建议；
+`kuma.agent_events_to_atif(document)` 与 `trace.to_atif()` 复用同一检查及正式 ATIF 准入。
+工具结果通过 ID 回到相应调用步，原事件顺序和真实结构保留在来源元数据中。
+适用现有 4 MiB／深度 32 限制，包含派生 ATIF 来源数据。默认保护性检查拒绝需脱敏的原值；
+显式 `redact_sensitive=False` 仅允许原文本地准备并警告，不授予上传同意。
+
+需上传时，按[现有评审指南](trajectory-platform.md)填写同一真实任务的 v1 requirements，
+显式调用 `client.trajectory().upload_atif(atif, requirements)`。只有确实需要评审时才使用返回的
+trace ID 调用 `client.review(...)`。录制及转换不会上传或扣费。
+
+### 可直接交给 Codex 的任务
+
+> 检查我的真实 Agent 主循环及工具分发器。在任务或会话边界创建 `kuma.AgentTrace`，将实际用户和
+> 助手消息接到 `user()`、`assistant()`，在真实工具分发时记录名称和实际参数，通过 `tool_call()`
+> 返回的 ID 将真实结果或失败传给 `tool_result()`。模型提议不等于实际执行。保留实际重试、
+> 错误与上下文，不补造未观察到的回复或终态，不改业务逻辑，不泄露凭据。运行离线确定性成功和
+> 失败样例，安全合成数据执行 `kuma check-trace ... --json`，转换 ATIF 并断言真实用户、回复、
+> 工具及结果的对应 ID。汇报准确命令、发现和剩余缺口。禁止自动上传、调用付费模型或 Judge。
+
+## 已有 capture 和历史日志兼容路径
+
+以下示例适用于已有自动采集或历史日志。新 `AgentTrace` 接入不必叠加 `@kuma.tool`。
 能改 Python 工具函数时，只加一次 `@kuma.tool`。已有采集上下文就直接复用。外部执行器或历史日志用下方手动映射，同一次调用只记录一次。
 
 ```python
@@ -33,7 +142,7 @@ print(attrs["gen_ai.tool.call.result"])
 媒体、推理、多候选保留原结构。助手输出的普通 JSON 字符串仍是原文本。
 转换不运行 Agent、不上传，也不改变源 span。
 
-完全自定义或真实多轮日志可直接生成 ATIF-v1.8。实际用户轮次用 `source="user"`，
+若已有标准多轮 ATIF-v1.8，可继续直接使用。实际用户轮次用 `source="user"`，
 实际回复用 `source="agent"`，每步给出有序唯一整数 `step_id` 和原 `message`。
 明确提供非空 `agent.name`、`agent.version`。把实际调度 ID 映射为
 `tool_calls[].tool_call_id`，工具名为 `function_name`，JSON 参数为 `arguments`，
@@ -147,6 +256,8 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 
 ### 复制给 Codex 的任务
 
+本任务适用于已有 capture 或历史日志；新自研 Agent 请使用上方 AgentTrace 任务。
+
 ```text
 先读本文并检查我的真实仓库。
 先对原始本地文件运行 `kuma check-trace FILE --json`，按机器码、位置和建议修采集，
@@ -167,7 +278,7 @@ extra.abb.tool_execution.ok 和 KUMA source_span.status。缺失或冲突保持�
 
 ## 1. 本地试跑，不需要密钥
 
-使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.8`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
+使用 Python 3.10 或更高版本，运行 `python -m pip install kuma-defuzex==0.11.9`。把下面代码保存为 `example.py`，运行 `python example.py`。示例使用虚构数据，只打印计数。
 
 ```python
 from kuma.trajectory import prepare_review, tool_call, tool_result, turn_finished

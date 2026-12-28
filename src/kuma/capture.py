@@ -16,7 +16,7 @@ from typing import Any
 
 from ._json_values import FrozenMap
 from ._run_name import validate_run_name
-from .capture_backend import ANTHROPIC_NATIVE_SCOPE, validate_backend
+from .capture_backend import validate_backend
 from .capture_block import CAPTURE_BLOCKED, require_capture_allowed
 from .capture_instrumentation import capture_instrumentation, validate_framework
 from .capture_privacy import redact_capture_json
@@ -175,6 +175,7 @@ class CaptureSession:
         run_name: str | None = None,
         framework: str | None = None,
         instrumentation_backend: str | None = None,
+        integration: str | os.PathLike | None = None,
         tracer_provider: Any = None,
         repo_path: str | os.PathLike = ".",
         storage_path: str | os.PathLike | None = None,
@@ -195,16 +196,17 @@ class CaptureSession:
             run_name: Optional exact safe grouping label, 1..200 characters without
                 surrounding whitespace. Saved and reused on upload; None omits it.
                 Separate from transient name and recorded Agent identity.
-            framework: existing, openai, langchain, langgraph or anthropic selects wiring.
-                Anthropic requires the genai backend and client >=0.51.0,<1;
-                native tracing-capable clients are rejected before owned setup.
+            framework: existing, openai, langchain, langgraph, anthropic, openai_agents
+                or google_adk selects wiring.
+                Anthropic requires the genai backend and client >=0.51.0,<3.
                 None (default) uses instrument's selection, otherwise existing wiring.
-            instrumentation_backend: None inherits the selected backend or OpenInference;
+            instrumentation_backend: None inherits the selected backend or defaults to GenAI;
                 openinference or genai explicitly selects it for a framework. Existing
                 wiring rejects an explicit backend. Newly owned GenAI handlers default
                 to SPAN_ONLY when the content environment setting is absent; explicit
                 NO_CONTENT and valid event/span modes are respected. External hooks
                 and process environment are not reconfigured.
+            integration: Explicit local directory with manifest.json. Entry runs its trusted Python hooks.
             tracer_provider: Application-owned provider or None for the selected integration.
             repo_path: Existing workspace path, default current directory; never scanned.
             storage_path: Existing disjoint external parent, or None for ~/.kuma-captures.
@@ -242,6 +244,10 @@ class CaptureSession:
         self._auto_upload = _upload_policy(persist, auto_upload)
         self.upload_status = "disabled"
         self.upload_error: str | None = None
+        self._integration_path = integration
+        self._registration = None
+        self.tool_registry = None
+        self.repair_prompt: str | None = None
         self.upload_findings: list[dict[str, str]] = []
         self.uploaded_trace_id: str | None = None
         self._redact_sensitive = capture_content_mode(redact_sensitive)
@@ -354,6 +360,13 @@ class CaptureSession:
         outer = active_capture()
         if outer is None:
             return False
+        if (
+            self._integration_path is not None
+            and self._integration_path != outer._integration_path
+        ):
+            raise ConfigurationError(
+                "Nested capture requires the same outer integration"
+            )
         if self._mask_spans is not None and self._mask_spans is not outer._mask_spans:
             raise ConfigurationError(
                 "Nested capture requires the same outer mask_spans"
@@ -377,6 +390,7 @@ class CaptureSession:
         require_capture_allowed()
         result = copy.copy(self)
         result._requirements = copy.deepcopy(self._requirements)
+        result.upload_findings = []
         result._identifier = "cap_" + uuid.uuid4().hex
         # A decorator template is built at import time; re-read the
         # KUMA_CAPTURE_PERSIST veto for every invocation so a later local veto
@@ -409,9 +423,18 @@ class CaptureSession:
             self._repo_path, self._storage_path, create=True
         )
         preflight_capture_write(self._directory)
+        if self._integration_path is not None:
+            from .capture_v2.integration import IntegrationService
+
+            self._registration = IntegrationService.register(self._integration_path)
+            self.tool_registry = self._registration.tools
         provider, self._instrumentation = capture_instrumentation(
             self._framework, self._provider, self._instrumentation_backend
         )
+        if self._registration:
+            provider = self._registration.provider(
+                provider, self._instrumentation["framework"]
+            )
         with warned_substep():
             self._observation = observe(
                 tracer_provider=provider,
@@ -419,16 +442,27 @@ class CaptureSession:
                 redact_sensitive=False,
                 mask_spans=self._mask_spans,
             )
-        if self._instrumentation.get("framework") == "anthropic" and (
-            self._instrumentation.get("status") in {"kuma_enabled", "kuma_reused"}
-        ):
-            # anthropic>=2 also traces each call itself, as a child of the
-            # owned hook's span; keep one span per model call.
-            self._observation._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
+        self._observation._configure_instrumentation(self._instrumentation)
         self._observation.__enter__()
+        if self._registration:
+            try:
+                self._registration.install(provider, self._observation)
+            except BaseException as error:
+                self._state = "closed"
+                self._observation.__exit__(type(error), error, error.__traceback__)
+                raise
         self._state = "active"
         self._active_token = _ACTIVE_CAPTURE.set(self)
         return self
+
+    def _stop_integration(self):
+        if self._state == "active" and self._registration:
+            try:
+                self._registration.uninstall()
+            except Exception:
+                # A broken hook must neither replace an agent failure nor permit upload.
+                self._auto_upload = False
+                self._registration.observer.loss()
 
     def _finalize(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         """Finalize and persist under the capture's initial policy without hiding Agent failure.
@@ -535,6 +569,7 @@ class CaptureSession:
             then attempts consented upload. Always resets context; no paid Judge.
         """
         try:
+            self._stop_integration()
             return self._exit(exc_type, exc, traceback)
         finally:
             if self._active_token is not None:
@@ -627,6 +662,7 @@ class CaptureSession:
             cannot later publish a result; no new model call or background retry.
         """
         try:
+            self._stop_integration()
             return await self._async_exit(exc_type, exc, traceback)
         finally:
             if self._active_token is not None:
@@ -703,6 +739,7 @@ def capture(
     run_name: str | None = None,
     framework: str | None = None,
     instrumentation_backend: str | None = None,
+    integration: str | os.PathLike | None = None,
     tracer_provider: Any = None,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
@@ -728,14 +765,17 @@ def capture(
             unnamed. Persisted separately from name; never inferred from it.
         framework: None (default) uses instrument's selection or existing wiring;
             explicit existing observes application-owned OTel wiring and overrides selection;
-            openai/langchain/langgraph explicitly enable the supported optional hook.
-            anthropic requires genai and client >=0.51.0,<1 without native tracing.
-        instrumentation_backend: None inherits the selected backend or OpenInference;
+            openai/langchain/langgraph enable the matching optional hook.
+            openai_agents combines agent and OpenAI model hooks.
+            google_adk uses ADK's global OTel SDK provider and native spans.
+            anthropic requires genai and client >=0.51.0,<3.
+        instrumentation_backend: None inherits the selected backend or defaults to GenAI;
             openinference or genai explicitly selects one optional framework hook.
             Explicit existing rejects this option. Newly owned GenAI handlers default
             to SPAN_ONLY when the content environment setting is absent; explicit
             NO_CONTENT and valid event/span modes are respected. External hooks and
             process environment are not reconfigured.
+        integration: Explicit local directory with manifest.json. Entry runs its trusted Python hooks.
         tracer_provider: Existing SDK-compatible provider, preserved as-is. None
             reuses compatible global/established KUMA wiring, or creates a private
             no-exporter provider for an explicit selected integration.
@@ -779,6 +819,7 @@ def capture(
         run_name=run_name,
         framework=framework,
         instrumentation_backend=instrumentation_backend,
+        integration=integration,
         tracer_provider=tracer_provider,
         repo_path=repo_path,
         storage_path=storage_path,

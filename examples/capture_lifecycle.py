@@ -1,6 +1,7 @@
 """Run real instrumented libraries against offline model boundaries, then persist automatically.
 
-Install examples/requirements-instrumentation.txt and KUMA. Select one framework.
+Install examples/requirements-instrumentation.txt and KUMA. This example exercises
+explicit OpenInference compatibility. For default GenAI, see docs/genai-capture.md.
 No model key, outbound socket, cloud upload or paid Judge is used by this example.
 The resulting ID works in a separate `kuma captures export` / `judge` process.
 """
@@ -41,6 +42,7 @@ def run_sample(
         capture(
             "Add 2 and 3.",
             framework=framework,
+            instrumentation_backend="openinference",
             repo_path=repo_path,
             storage_path=storage_path,
             redact_sensitive=redact_sensitive,

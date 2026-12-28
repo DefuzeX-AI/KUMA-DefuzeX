@@ -154,6 +154,18 @@ def _layout(document: dict) -> tuple[list[tuple[dict, str, str | None]], bool]:
     return layout, derived
 
 
+def _agent_identity_errors(agent: Any) -> tuple[str, ...]:
+    """Return the fixed field names that fail the standard ATIF identity contract."""
+    return tuple(
+        field
+        for field in ("name", "version")
+        if not isinstance(agent, dict)
+        or not isinstance(agent.get(field), str)
+        or not agent[field].strip()
+        or len(agent[field]) > 200
+    )
+
+
 def _node(node: Any, *, embedded: bool) -> None:
     """Validate one recorded node without inventing session or execution identity.
 
@@ -184,12 +196,7 @@ def _node(node: Any, *, embedded: bool) -> None:
         and not isinstance(session, str)
     ):
         raise ValidationError("ATIF agent or optional session metadata is invalid")
-    if any(
-        not isinstance(node["agent"].get(field), str)
-        or not node["agent"][field].strip()
-        or len(node["agent"][field]) > 200
-        for field in ("name", "version")
-    ):
+    if _agent_identity_errors(node["agent"]):
         raise ValidationError(
             "Declare Agent name and version as nonblank strings up to 200 characters"
         )

@@ -4,9 +4,11 @@ Importing this module only binds types and functions; it does not read
 credentials, inspect the environment, access the network, or create files.
 """
 
+from ._agent import agent
 from ._capture_upload import upload_capture
 from ._tool import tool
 from ._version import __version__
+from .agent_trace import AgentTrace, agent_events_to_atif
 from .api import configure, create_run
 from .capture import (
     CaptureSession,
@@ -95,6 +97,7 @@ __all__ = [
     "STRATEGY_GROUP_CATALOG_SCHEMA_VERSION",
     "STRATEGY_GROUP_SELECTION_SCHEMA_VERSION",
     "AgentCapabilities",
+    "AgentTrace",
     "AuthenticationError",
     "CaptureComponent",
     "CaptureSession",
@@ -139,6 +142,8 @@ __all__ = [
     "ValidationError",
     "__version__",
     "active_capture",
+    "agent",
+    "agent_events_to_atif",
     "block",
     "capture",
     "capture_to_atif",

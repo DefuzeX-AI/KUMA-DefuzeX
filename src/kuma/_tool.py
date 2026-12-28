@@ -158,6 +158,10 @@ def _start(
     if CAPTURE_BLOCKED.get():
         session._block()
         return None
+    from .capture_tool_bridge import consume_direct_dispatch
+
+    if consume_direct_dispatch(session, wrapper):
+        return None
     name = wrapper.__name__
     parent = _parent(session)
     context = SimpleNamespace(
@@ -274,8 +278,9 @@ def tool(function: Callable[_P, _R]) -> Callable[_P, _R]:
         ValueError: The function has no inspectable signature.
 
     Side Effects:
-        Records one local tool span per invocation in an active session. No upload
-        or provider setup. Outside a session only the function runs.
+        Reuses a matched framework dispatch. Otherwise records one local tool
+        span per invocation. No upload or provider setup. Outside a session
+        only the function runs.
 
     Security/Privacy:
         Arguments including defaults and successful results use the session

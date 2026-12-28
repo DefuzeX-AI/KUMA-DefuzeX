@@ -2,6 +2,159 @@
 
 [中文](custom-agent.zh-CN.md) · [API reference](api-reference.md) · [Review and recovery](trajectory-platform.md)
 
+## One decorator Agent
+
+`@kuma.agent` is the simplest Python entry for ordinary synchronous or async
+functions that take real user text and return the final text. Add it without
+changing business logic, and use `@kuma.tool` on real tool implementations.
+Run `python examples/agent_decorator.py` offline.
+
+The original return and exception are unchanged. `last_trace()` returns a detached,
+local JSON recording (or None before a call); `last_atif()` checks it and exports
+standard ATIF. Both refer to the last invocation in the calling context; read
+inside each async task. Recording automatically checks evidence before returning
+and warns with a safe code, location and fix when incomplete. No file, network,
+authentication, upload or Judge is performed by the decorator. Original text
+is retained in memory. Saving it creates plaintext; explicit upload still
+requires authorization. Use `document = answer.last_atif()` for a protected
+copy. Review it before calling `client.trajectory().upload_atif(document, requirements)`.
+Protection covers recognized patterns, not arbitrary secrets. Original local
+records stay unchanged. For an older raw export, regenerate the protected
+copy with `agent_events_to_atif(document["extra"]["kuma_agent_events"])`.
+Only when authorized, use `last_atif(redact_sensitive=False)`, check locally
+with `kuma check-trace FILE --no-redact-sensitive`, and explicitly pass
+`redact_sensitive=False` again to upload original content.
+
+A successful blank tool result needs evidence. For a confirmed empty string use
+`trace.tool_result(cid, ok=True, result="", result_empty=True)`. A captured return is recorded
+automatically. For a verified empty string in manual events, keep the actual
+string with `ok: true` and `result_empty: true` on the result event (ATIF:
+both in `observation.results[i].extra`). Never declare a missing result empty.
+False, zero and recorded failures keep their original meaning.
+
+By default, native OpenAI is observed through existing optional hooks if
+installed. Install `pip install "kuma-defuzex[capture-genai-openai]"` and preserve the native
+`from openai import OpenAI` client. For pure Python or existing instrumentation,
+use `@kuma.agent(framework="existing")`. An absent optional hook produces installation
+guidance; do not assume unavailable provider calls were captured. Use
+`input_parameter="prompt"` if there is no supplied `question` or sole business
+parameter. Ambiguous input or unsupported return shapes are reported, never guessed.
+Spans use the existing mask/block boundaries; the explicit input and final return
+are not span attributes. A nested ordinary decorated function contributes its
+observed calls to the outer invocation; export the outer recording. A nested
+custom mask or instrumentation choice is isolated and reports an outer gap.
+Unmatched model proposals remain source evidence, not fake executed tools.
+
+Inside an Agent, normal `ThreadPoolExecutor.submit` (including inherited submit),
+`map` and asyncio thread offloads carry the recording and block state. KUMA
+temporarily wraps the standard submit method and restores it after overlapping
+Agent windows finish. It does not copy application context variables. Join
+workers before returning. A confirmed cancellation before dispatch creates no
+execution. An unfinished direct tool submission reports a gap. Raw threads,
+pre-bound submit methods, processes, subinterpreters and unrelated executors
+are outside this guarantee. For custom same-process workers, explicitly pass
+`copy_context().run` at submission, using a fresh context per job. A missing
+worker cannot always be detected from a transcript alone.
+
+For gaps, see [offline repair and trusted plugins](genai-capture.md).
+Existing OpenInference-only installations remain supported.
+
+## Framework-free Agent events
+
+For an Agent whose own loop is under your control, record real events directly:
+
+```python
+import kuma
+
+trace = kuma.AgentTrace(agent_name="inventory", agent_version="1")
+trace.user("Check stock")
+call_id = trace.tool_call("lookup", {"sku": "A"})
+# Execute your existing tool here. Record its actual return or failure.
+trace.tool_result(call_id, result=17, ok=True)
+trace.assistant("17 left")
+atif = trace.to_atif()
+```
+
+This example uses synthetic results. Run the actual offline local-tool example
+with `python examples/custom_agent_events.py`. No framework, OpenTelemetry,
+credential, network, file write or automatic upload is required. Pure chat needs
+only `user()` and `assistant()`. Do not record a proposed call as executed.
+
+`AgentTrace(task=None, *, agent_name, agent_version, **context)` retains the
+first actual user message as scope when task is omitted; an explicit task is
+preserved. Agent name and version must each be nonblank and at most 200
+characters. Optional `sample`, `tools`, `limitations`, `session_id`,
+`trajectory_id` and `extra` are preserved. Use `system()` for real system text,
+or `record(event)` for an existing native JSON event and its extra metadata.
+`tool_call()` returns the supplied nonblank ID or a new local execution ID.
+Pass it to `tool_result(call_id, ok=..., result=...)`; the recorded tool name and
+coordinates come from that exact dispatch. An actual failure may use `ok=False`
+with `error_code="unavailable"` and no result. False, zero, empty JSON and empty
+text are actual results, not absence. Do not invent unavailable or partial output.
+`finish("COMPLETED")` or `finish("FAILED")` is optional and only for an actually
+observed terminal state. A completed conversational turn ends with readable
+assistant text after its tools. Consecutive user messages before any Agent action
+are supplements in the same turn. After a reply or explicit terminal, a new
+user message starts a new turn. Calls must resolve within that turn; optional
+`turn_id` must agree throughout it. Results may return in either call order.
+
+Other languages can write the same local UTF-8 JSON directly:
+
+```json
+{
+  "schema_version": "kuma.agent_events.v1",
+  "agent": {"name": "inventory", "version": "1"},
+  "events": [
+    {"event": "user_message", "message": "Check stock"},
+    {"event": "tool_call", "tool": "lookup", "arguments": {"sku": "A"}, "tool_call_id": "call-1"},
+    {"event": "tool_result", "tool": "lookup", "tool_call_id": "call-1", "ok": true, "result": 17},
+    {"event": "assistant_message", "message": "17 left"}
+  ]
+}
+```
+
+Call IDs are mandatory in JSON. Optionally add `task` and the context fields
+above. Save `trace.export()` or this JSON only when safe to store plaintext.
+Run `kuma check-trace trace.json --json` for content-free findings, their exact
+locations and correction advice. Convert with `kuma.agent_events_to_atif(document)`
+or `trace.to_atif()`; both reuse the same checker and standard ATIF admission.
+Tool results are associated with their own call steps; original event order and
+typed values stay in source metadata. Existing 4 MiB/depth-32 preparation limits
+still apply, including the projected source; the local check is not remote approval.
+Default conversion rejects sensitive changes rather than silently altering the
+original. Explicit `redact_sensitive=False` retains raw local content after a
+warning; it does not authorize upload. Unknown or incomplete evidence fails.
+
+For an intentional remote import, create caller-reviewed requirements using the
+[existing requirements guide](trajectory-platform.md), with the same actual
+task and scope. Reuse the existing public API:
+
+```python
+# requirements is the reviewed v1 requirements object for this actual task.
+# These are explicit remote operations; no automatic Judge or upload occurred above.
+receipt = client.trajectory().upload_atif(atif, requirements)
+# Use the returned trace ID in client.review(...) only when review is intended.
+```
+
+### Copy to Codex: instrument a custom Agent
+
+> Inspect my real Agent entry point and tool dispatcher. Add `kuma.AgentTrace`
+> locally at the task/session boundary, point `user()` and `assistant()` at
+> actual user and assistant messages, record each dispatched tool's name and
+> actual parameters with `tool_call()` and match each real response or failure
+> to that returned ID via `tool_result()`. Do not record a model proposal as
+> execution. Keep real retries separate, preserve actual errors and optional
+> context, and never infer an unobserved reply or finish. Do not change business
+> logic or expose credentials. Run a local deterministic successful and failing
+> path, serialize only safe synthetic events, run `kuma check-trace ... --json`,
+> convert to ATIF and assert actual user/reply and tool-result links. Report the
+> exact commands, findings and unresolved gaps. Do not automatically upload,
+> invoke paid models, or run a Judge.
+
+## Existing capture and historical-log compatibility
+
+The remaining examples apply to existing instrumented capture or historical
+logs. A new `AgentTrace` integration does not need `@kuma.tool` as well.
 For Python tools, add `@kuma.tool` once and reuse your existing capture. Use manual mapping below for external executors or historical logs. Record each call once.
 
 ```python
@@ -40,7 +193,7 @@ Only unambiguous assistant text parts become display text. Media, reasoning and
 multiple candidates remain canonical source data. Ordinary assistant JSON strings
 stay literal text. Conversion preserves source spans and never runs or uploads.
 
-For fully custom or genuine multi-turn logs, write standard ATIF-v1.8 directly.
+If you already produce standard multi-turn ATIF-v1.8, continue using it directly.
 Map each actual user turn to `source="user"` and each actual Agent reply to
 `source="agent"`, with ordered unique integer `step_id` and recorded `message`.
 Declare nonblank `agent.name` and `agent.version`. Map your dispatch ID to
@@ -196,6 +349,9 @@ are not rewritten. Fix collection and recapture before rerunning the command.
 
 ### Copy this task to Codex
 
+Use this compatibility task for existing capture or historical logs. For a new
+framework-free Agent, use the AgentTrace task above instead.
+
 ```text
 Read this guide and inspect my real repository before changing anything.
 Run `kuma check-trace FILE --json` on the original local artifact first. Use its
@@ -223,7 +379,7 @@ is absent, explain what must be recorded next time instead of fabricating it.
 
 ## 1. Run locally without credentials
 
-Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.8`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
+Use Python 3.10 or later and run `python -m pip install kuma-defuzex==0.11.9`. Save the example as `example.py` and run `python example.py`. It uses synthetic data and prints counts only.
 
 
 ```python

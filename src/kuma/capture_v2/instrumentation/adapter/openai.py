@@ -6,7 +6,8 @@
 
 from opentelemetry.instrumentation.genai import openai as upstream
 
-from ._genai_handler import OwnedTelemetryHandler
+from ..base import InstrumentationAdapter
+from ..handler import OwnedTelemetryHandler
 
 
 class OwnedOpenAIInstrumentor(upstream.OpenAIInstrumentor):
@@ -125,3 +126,8 @@ class OwnedOpenAIInstrumentor(upstream.OpenAIInstrumentor):
                     "AsyncResponses.parse",
                     self._active(upstream.async_responses_create(handler)),
                 )
+
+
+ADAPTER = InstrumentationAdapter(
+    "openai", upstream, upstream.OpenAIInstrumentor, OwnedOpenAIInstrumentor
+)

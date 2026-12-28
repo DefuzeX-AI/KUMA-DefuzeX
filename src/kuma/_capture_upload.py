@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 import warnings
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 
 from ._json_values import canonical_digest
 from ._login_store import PROFILE_V2, LoginStore, fingerprint
@@ -321,6 +321,12 @@ def _failure(session, exc: Exception, prepared=None) -> None:
     if quality_failure and prepared is None:
         safe = code
         session.upload_findings = [dict(finding) for finding in exc.details["findings"]]
+        with suppress(Exception):
+            from .capture_v2.integration import IntegrationService
+
+            session.repair_prompt = IntegrationService.initialize(
+                session.upload_findings
+            )
     if code in {"unauthorized", "auth_invalid", "forbidden"}:
         safe = "upload_auth_required"
     state = "unknown" if prepared is not None else "blocked"
@@ -341,7 +347,13 @@ def _failure(session, exc: Exception, prepared=None) -> None:
     with suppress(Exception):
         warnings.warn(
             (
-                "Capture saved locally; upload blocked. " + str(exc)
+                "Capture saved locally; upload blocked. "
+                + str(exc)
+                + (
+                    " See repair_prompt for local integration instructions."
+                    if getattr(session, "repair_prompt", None)
+                    else ""
+                )
                 if quality_failure and prepared is None
                 else "Capture saved locally; automatic upload did not complete. Resume explicitly."
             ),
@@ -349,6 +361,19 @@ def _failure(session, exc: Exception, prepared=None) -> None:
             stacklevel=3,
         )
     # Warning filters must not replace the Agent result or original exception.
+
+
+def _validation_scope(session):
+    from .capture_v2.trace_mapping.normalize import _OUTCOMES
+
+    registration = getattr(session, "_registration", None)
+    mapping = registration.mapping if registration else None
+    if mapping is None and _OUTCOMES.get() is None:
+        return nullcontext()
+    from .capture_v2.trace_mapping.custom import validation_scope
+
+    # A nested upload without a mapping must mask any inherited evidence.
+    return validation_scope(mapping, session._document)
 
 
 def upload_sync(session, *, cancelling: bool = False) -> None:
@@ -366,9 +391,10 @@ def upload_sync(session, *, cancelling: bool = False) -> None:
         if cancelling or running:
             session.upload_status = "deferred"
             return
-        prepared = _prepare(session)
-        if prepared is not None:
-            _finish(session, prepared, _send(prepared))
+        with _validation_scope(session):
+            prepared = _prepare(session)
+            if prepared is not None:
+                _finish(session, prepared, _send(prepared))
     except Exception as exc:
         _failure(session, exc, prepared)
 
@@ -382,10 +408,11 @@ async def upload_async(session, *, cancelling: bool = False) -> None:
         if cancelling:
             session.upload_status = "deferred"
             return
-        prepared = _prepare(session)
-        if prepared is not None:
-            response = await asyncio.to_thread(_send, prepared)
-            _finish(session, prepared, response)
+        with _validation_scope(session):
+            prepared = _prepare(session)
+            if prepared is not None:
+                response = await asyncio.to_thread(_send, prepared)
+                _finish(session, prepared, response)
     except asyncio.CancelledError:
         session.upload_status, session.upload_error = "unknown", "upload_unknown"
         raise
@@ -401,6 +428,7 @@ def upload_capture(
     *,
     repo_path: str | os.PathLike = ".",
     storage_path: str | os.PathLike | None = None,
+    integration: str | os.PathLike | None = None,
 ) -> dict:
     """Explicitly upload or resume one selected saved capture under matching consent.
 
@@ -408,6 +436,7 @@ def upload_capture(
         identifier: Existing cap_ ID, never a path or external URL.
         repo_path: Original local workspace path, default current directory.
         storage_path: Original external capture parent or None for the default store.
+        integration: Optional explicit local directory for JSON-only mapping replay.
     Returns:
         Safe upload_status, upload_error and uploaded_trace_id; local quality
         rejections also include upload_findings (fixed code/location/fix).
@@ -426,7 +455,15 @@ def upload_capture(
     document, directory = load_capture(
         identifier, repo_path=repo_path, storage_path=storage_path
     )
+    registration = None
+    if integration is not None:
+        from .capture_v2.integration import IntegrationService
+
+        registration = IntegrationService.register(integration)
+        document = IntegrationService.replay(document, registration)
     session = SimpleNamespace(
+        _registration=registration,
+        repair_prompt=None,
         _document=document,
         _directory=directory,
         capture_id=identifier,
@@ -443,6 +480,7 @@ def upload_capture(
         "upload_status": session.upload_status,
         "upload_error": session.upload_error,
         "uploaded_trace_id": session.uploaded_trace_id,
+        **({"repair_prompt": session.repair_prompt} if session.repair_prompt else {}),
         **(
             {"upload_findings": session.upload_findings}
             if session.upload_findings

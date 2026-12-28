@@ -99,6 +99,8 @@ class ObservationSession:
         }
         self._provider = tracer_provider
         self._processor = None
+        self._agent_boundary_complete = False
+        self._owned_framework = None
         self._buffer = ObservationBuffer(
             chosen,
             redact_sensitive=self._redact_sensitive,
@@ -106,11 +108,25 @@ class ObservationSession:
         self._lock = threading.RLock()
         self._tool_futures: dict[Any, Any] = {}
         self._pending: set[tuple[int, int]] = set()
+        self._prior_completion = {}
         self._anthropic_parents: set[tuple[int, int]] = set()
+        self._project_span = None
         self._state = "new"
         self._token = None
         self._started = 0.0
         self._result: dict[str, Any] | None = None
+
+    def _configure_instrumentation(self, integration):
+        """Bind owned projections identically for Agent and capture entry points."""
+        if integration["status"] not in {"kuma_enabled", "kuma_reused"}:
+            return
+        from .capture_backend import ANTHROPIC_NATIVE_SCOPE
+        from .capture_v2.trace_mapping.normalize import span_projector
+
+        self._owned_framework = integration["framework"]
+        self._project_span = span_projector(self._owned_framework)
+        if self._owned_framework == "anthropic":
+            self._duplicate_scopes = frozenset({ANTHROPIC_NATIVE_SCOPE})
 
     def __enter__(self) -> ObservationSession:
         """Start one context-local capture window without altering global providers.
@@ -179,6 +195,7 @@ class ObservationSession:
             if self._pending:
                 self._buffer.loss("trace_span_outside_window", count=len(self._pending))
                 self._pending.clear()
+                self._prior_completion.clear()
                 self._anthropic_parents.clear()
             try:
                 result = self._buffer.finish(self._metadata)
@@ -195,8 +212,16 @@ class ObservationSession:
             # Warning filters/handlers cannot replace the Agent outcome; the
             # export retains its existing gap status even if display fails.
             with suppress(Exception):
+                boundary_only = (
+                    self._agent_boundary_complete
+                    and exc_type is None
+                    and result["dropped_count"] == 0
+                    and set(result["reasons"]) <= {"trace_capture_failed"}
+                )
                 warnings.warn(
-                    "KUMA captured no completed spans. Check instrumentation and use "
+                    "KUMA recorded the Agent input and reply; no intermediate model or tool spans were observed."
+                    if boundary_only
+                    else "KUMA captured no completed spans. Check instrumentation and use "
                     "session.bind(worker) for worker threads or server callbacks; "
                     "join workers before leaving the session. Saved data does not "
                     "prove capture succeeded; inspect capture_status and reasons.",
@@ -364,6 +389,7 @@ class ObservationSession:
                 self._buffer.loss("trace_span_limit", count=1)
             else:
                 self._pending.add(key)
+                self._prior_completion.setdefault(key, self._buffer.completed_start)
                 if (
                     self._duplicate_scopes
                     and scope == "opentelemetry.instrumentation.genai.anthropic"
@@ -382,10 +408,14 @@ class ObservationSession:
             key = span_key(span)
             if self._state == "active" and key in self._pending:
                 self._pending.remove(key)
+                completed = self._prior_completion.pop(key, None)
                 self._anthropic_parents.discard(key)
                 observed_before = self._buffer.observed
                 try:
-                    self._buffer.add(span)
+                    self._buffer.add(
+                        self._project_span(span) if self._project_span else span,
+                        completed_before_start=completed,
+                    )
                 except Exception:
                     self._buffer.loss(
                         "trace_capture_failed",

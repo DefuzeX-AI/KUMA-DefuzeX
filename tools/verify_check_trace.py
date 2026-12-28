@@ -461,9 +461,16 @@ class CheckTraceTests(unittest.TestCase):
         return {f["code"] for f in _analyze(value)["findings"]}
 
     def test_false_zero_empty_and_failure_are_not_missing(self):
-        for result in (False, 0, "", [], {}):
+        for result in (False, 0, [], {}):
             value = events()
             value["events"][1]["result"] = result
+            self.assertEqual(self.codes(value), {"reply_unverified"})
+        for blank in ("", "   "):
+            value = events()
+            result = value["events"][1]
+            result["result"] = blank
+            self.assertIn("tool_result_blank", self.codes(value))
+            result["result_empty"] = True
             self.assertEqual(self.codes(value), {"reply_unverified"})
         value = events()
         value["events"][1] = {
@@ -474,6 +481,77 @@ class CheckTraceTests(unittest.TestCase):
         }
         value["events"][-1]["terminal_state"] = "FAILED"
         self.assertEqual(_analyze(value)["status"], "pass")
+
+    def test_protected_decorator_export_and_raw_choice(self):
+        import kuma
+        from kuma.trajectory_client import TrajectoryClient
+
+        @kuma.tool
+        def empty():
+            return ""
+
+        @kuma.agent(framework="existing")
+        def answer(question):
+            empty()
+            return question
+
+        token = "sk-test-1234567891234567891234"
+        answer("api_key=" + token)
+        original = answer.last_trace()
+        safe = answer.last_atif()
+        raw = answer.last_atif(redact_sensitive=False)
+        self.assertEqual(original, answer.last_trace())
+        self.assertIn(token, str(raw))
+        self.assertNotIn(token, str(safe))
+        self.assertEqual(_analyze(safe)["exit_code"], 0)
+        self.assertEqual(_analyze(raw, redact_sensitive=False)["exit_code"], 0)
+        self.assertEqual(self.codes(raw), {"raw_atif_requires_choice"})
+        client = TrajectoryClient.__new__(TrajectoryClient)
+        profile = submission()["requirements"]
+        with patch.object(client, "_backend", create=True) as backend:
+            with self.assertRaises(kuma.ValidationError) as raised:
+                client.upload_atif(raw, profile)
+            self.assertEqual(raised.exception.code, "raw_atif_requires_choice")
+            backend.json.assert_not_called()
+            backend.json.side_effect = RuntimeError("transport")
+            with self.assertRaisesRegex(RuntimeError, "transport"):
+                client.upload_atif(safe, profile)
+            self.assertNotIn(token, str(backend.json.call_args))
+            with self.assertRaisesRegex(RuntimeError, "transport"):
+                client.upload_atif(raw, profile, redact_sensitive=False)
+            self.assertIn(token, str(backend.json.call_args))
+
+    def test_manual_blank_requires_consistent_declaration(self):
+        from kuma import AgentTrace, ValidationError
+
+        trace = AgentTrace(agent_name="example", agent_version="1")
+        trace.user("Measure")
+        cid = trace.tool_call("measure", {})
+        for flag, value in [(1, ""), (None, ""), (True, 0), (True, "data")]:
+            with self.assertRaises(ValidationError):
+                trace.tool_result(cid, ok=True, result=value, result_empty=flag)
+        trace.tool_result(cid, ok=True, result="", result_empty=True)
+        trace.assistant("Done")
+        self.assertEqual(_analyze(trace.to_atif())["exit_code"], 0)
+        value = atif()
+        step = value["steps"][1]
+        step["tool_calls"] = [
+            dict(tool_call_id="c", function_name="measure", arguments={})
+        ]
+        result = dict(source_call_id="c", content=" ", extra={"ok": True})
+        step["observation"] = {"results": [result]}
+        self.assertEqual(self.codes(value), {"tool_result_blank"})
+        for flag in (1, False, "true", None):
+            result["extra"]["result_empty"] = flag
+            self.assertEqual(self.codes(value), {"tool_result_blank"})
+        result["extra"]["result_empty"] = True
+        self.assertEqual(self.codes(value), set())
+        for contradictory in ("has content", None):
+            result["content"] = contradictory
+            self.assertIn("tool_result_blank", self.codes(value))
+        result["extra"] = {"ok": False}
+        del result["content"]
+        self.assertEqual(self.codes(value), set())
 
     def test_gaps_association_and_types(self):
         variants = [
