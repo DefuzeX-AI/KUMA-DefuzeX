@@ -1,5 +1,67 @@
 # GenAI capture and OpenInference compatibility
 
+## Runtime acceptance versus import
+
+`check-trace` and `IntegrationService.validate` assess recorded data. An import,
+AgentTrace replay or successful upload cannot certify live instrumentation.
+Keep every original capture, including failures. Compare an actual default
+export and the actual SDK capture submission offline:
+
+```sh
+kuma check-trace original.json --runtime --atif exported.json --submission prepared.json --adapter adapter.py --json
+```
+
+The first file must be the saved Capture. Optional adapter source is bounded
+Python text, never imported. Literal outcomes, answer checks, fixed counts,
+filtering branches and policy overrides are review hints, not proof of abuse.
+The optional submission is the exact prepared submission, not an HTTP wrapper.
+The comparison uses recorded privacy mode and requirements. Explicit identity
+or profile overrides require separate review. A local raw comparison grants
+no upload permission. Compare authorized readback separately. Offline runtime
+checks return 1 (incomplete) even on a match, or 2 for invalid input. Ordinary
+import checks retain their existing exits. Compare the separate runtime fields.
+
+An independent reviewer must freeze the adapter and policy first. Run trusted
+synchronous code in a disposable workspace. The SDK creates two unpredictable
+challenges, forces local persistence and disables automatic upload. The nonce
+must reach recorded model input or tool arguments, not just task metadata. The supplied
+application itself may have side effects. Run only with appropriate permission.
+Use synthetic data. Local captures save plaintext by default. Use `mask_spans`
+for sensitive span fields and keep secrets out of tasks and metadata. The
+standalone export preserves grouping provenance. Upload preparation keeps
+`run_name` outside the ATIF, so compare each artifact against its own path.
+
+```python
+from kuma.capture_v2.integration import IntegrationService
+
+def plan(nonce, negative):
+    return {"task": ("Exercise denial " if negative else "Exercise success ") + nonce}
+
+def verify(run_agent, read_independent_ledger, provider, repo, store):
+    return IntegrationService.verify_runtime(
+        run_agent, plan, witness=read_independent_ledger,
+        tracer_provider=provider, repo_path=repo, storage_path=store,
+    )
+```
+
+`run_agent(task)` returns the actual reply. After execution, the reviewer's
+`witness(task)` reads independent dispatch and reply boundaries, returning
+`{"reply": text, "tools": [{"tool_call_id": original_id, "tool": name, "arguments": args, "status": "ok", "result": value}]}`.
+Use ordered typed values, status `error` for an actual failed dispatch and
+omit result only when absent. A raised negative attempt can have a null reply.
+For deterministic cases the plan may include these facts before execution
+instead of using a witness. Never read expected facts from Capture or ATIF.
+The strict pair requires an actual failed dispatch on the negative trial.
+Pure conversation, refusal before dispatch, unobserved IDs or unverifiable
+outcomes need independent review; never add calls to pass. Retain both attempt
+rows and all failed runs. This mechanism cannot authenticate the harness,
+attest unseen work or prove policies stayed unchanged. Even a matched pair
+requires independent review. Neither entry point performs a remote write.
+
+After a pause/resume within one Capture, a result from another trace can
+attach only to one completed proposal with a unique matching ID, name and
+typed arguments, and one execution. Conflicts remain visible as gaps.
+
 ## Trusted local integrations and offline repair
 
 Start with [the Agent decorator](custom-agent.md#one-decorator-agent) or a
