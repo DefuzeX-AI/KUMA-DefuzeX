@@ -8,6 +8,30 @@ from .registrar import Registration
 
 class IntegrationService:
     @staticmethod
+    def audit_runtime(document, *, atif=None, submission=None, adapter=None):
+        """Compare original capture with actual local artifacts. Never execute adapter text."""
+        from .audit import audit
+
+        return audit(document, atif, submission, adapter)
+
+    @staticmethod
+    def verify_runtime(
+        run, oracle, *, storage_path, repo_path, witness=None, **options
+    ):
+        """Run trusted synchronous callbacks on fresh success/failure challenges.
+
+        run(task) executes the real application. oracle(nonce, negative) returns
+        an independent expected reply and ordered tool evidence before execution.
+        Alternatively witness(task) returns the independent observed facts after
+        execution. It must provide actual data, never a pass/fail assertion.
+        The verifier must supply both trusted harness and isolated storage.
+        Local captures retain plaintext. Use synthetic inputs and mask_spans.
+        """
+        from .audit import verify
+
+        return verify(run, oracle, storage_path, repo_path, options, witness)
+
+    @staticmethod
     def initialize(findings=None):
         """Build the initial instructions or a focused prompt from SDK findings."""
         from .prompts.builder import build_prompt
@@ -48,6 +72,7 @@ class IntegrationService:
             document = cls.replay(document, registration)
         with validation_scope(registration.mapping if registration else None, document):
             report = _analyze(document)
+        report["runtime_acceptance"] = "unverified"
         if report["findings"]:
             prompt = cls.initialize(report["findings"])
             if prompt:

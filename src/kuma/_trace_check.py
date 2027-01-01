@@ -1265,7 +1265,7 @@ def require_import_quality(data, *, redact_sensitive=True):
     return data
 
 
-def _read_file(filename):
+def _read_file(filename, *, source=False):
     """Read bounded regular local JSON without writing, resolving URLs or echoing paths.
 
     Reject UNC, remote Windows drives, links and reparse parents. Pin the parent
@@ -1317,8 +1317,10 @@ def _read_file(filename):
                 raise OSError
         finally:
             os.close(descriptor)
-    if len(data) > MAX_BYTES:
+    if len(data) > (512 * 1024 if source else MAX_BYTES):
         raise OverflowError
+    if source:
+        return data.decode("utf-8-sig")
     return json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_object)
 
 
@@ -1343,15 +1345,41 @@ def add_check_trace_parser(subparsers):
         help="check explicit raw trajectory mode locally; does not authorize upload",
     )
     parser.set_defaults(func=_run)
+    parser.add_argument(
+        "--runtime",
+        action="store_true",
+        help="audit original Capture evidence separately from import validity",
+    )
+    parser.add_argument("--atif", help="actual exported ATIF JSON to compare")
+    parser.add_argument(
+        "--submission", help="actual prepared capture submission JSON to compare"
+    )
+    parser.add_argument(
+        "--adapter", help="Python source for static review only; never executed"
+    )
 
 
 def _run(args):
     """Emit only content-free diagnostics; return 0 pass, 1 evidence gaps, 2 invalid input."""
     try:
-        report = _analyze(
-            _read_file(args.file),
-            redact_sensitive=False if args.no_redact_sensitive else None,
-        )
+        document = _read_file(args.file)
+        if args.runtime or args.atif or args.submission or args.adapter:
+            from .capture_v2.integration import IntegrationService
+
+            report = IntegrationService.audit_runtime(
+                document,
+                atif=_read_file(args.atif) if args.atif is not None else None,
+                submission=_read_file(args.submission)
+                if args.submission is not None
+                else None,
+                adapter=_read_file(args.adapter, source=True)
+                if args.adapter is not None
+                else None,
+            )
+        else:
+            report = _analyze(
+                document, redact_sensitive=False if args.no_redact_sensitive else None
+            )
     except Exception as error:
         check = _Check()
         code = (
@@ -1367,6 +1395,8 @@ def _run(args):
         print(json.dumps(report, ensure_ascii=True))
     else:
         print("Trace check: " + report["status"])
+        if "runtime" in report:
+            print("Runtime audit:", json.dumps(report["runtime"], sort_keys=True))
         print("Canonical local scope: " + report["admission_scope"])
         print("Recorded evidence scope: " + report["evidence_scope"])
         print("Task success and authenticity are not evaluated.")

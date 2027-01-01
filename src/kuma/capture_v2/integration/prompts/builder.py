@@ -30,6 +30,9 @@ def build_prompt(findings=None):
     """None requests first-time setup. Unrelated failures produce no prompt."""
     sections = [_template("init", MANIFEST), "KUMA SDK " + __version__]
     if findings is not None:
+        sections.append(
+            "## Repair the runtime boundary\nKeep the failing recording unchanged. Fix instrumentation at the missing boundary and rerun fresh challenges, never rewrite the exported answer."
+        )
         selected = {}
         for item in findings:
             code = item["code"]

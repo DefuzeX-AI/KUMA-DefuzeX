@@ -1,5 +1,19 @@
 ## Verify locally
 
+Runtime acceptance is separate from historical import and upload success.
+Inspect the real Agent, model, SDK, registered OpenTelemetry hooks, dispatch and
+result boundaries before instrumenting. Never substitute logs, reconstructed
+AgentTrace, manual ATIF or synthetic spans for live capture. Do not hardcode
+answers, tool outcomes, event counts or order. Preserve every original Capture
+and every failed, denied, cancelled, interrupted, retried and unexecuted attempt.
+Never invent missing results or IDs. Freeze code and privacy policy. Have an
+independent reviewer choose previously unseen inputs after the freeze, exercise
+success and failure, compare actual dispatch evidence, run IntegrationService.validate()
+and compare original Capture, exported ATIF and prepared submission using
+check-trace --runtime. Report provenance, completeness, export fidelity,
+reusability, independent verification and authorized upload/readback separately.
+Without independent evidence mark integration incomplete. Do not change permissions.
+
 Review Python hooks before running them. Load only a trusted directory. Install the SDK otel extra for the observer. For saved data use IntegrationService.validate(document, integration="./kuma_integration") from kuma.capture_v2.integration. Replay reads JSON only.
 
 If evidence is missing, run a fresh capture. Use the actual project directory for repo_path. Any explicit storage_path must already exist and be disjoint from repo_path (neither inside nor an ancestor). For an isolated run, create it with tempfile.mkdtemp() outside the project. Include verified tools or existing requirements in options, plus the application's tracer_provider for existing OTel spans.

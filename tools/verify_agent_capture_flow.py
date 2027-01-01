@@ -53,7 +53,7 @@ def check_document(document, expected_tools):
             raise AssertionError("Local import did not reach transport")
 
 
-def decision_loop(framework_tool):
+def decision_loop(framework_tool, *, resume=False):
     """Use an actual model/tool decision loop with an explicitly linked tool call."""
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -89,14 +89,27 @@ def decision_loop(framework_tool):
         "decide", lambda state: "act" if state["messages"][-1].tool_calls else END
     )
     graph.add_edge("act", "decide")
-    assert (
-        graph.compile()
-        .invoke({"messages": [HumanMessage(content="Check the number.")]})["messages"][
-            -1
-        ]
-        .content
-        == "5"
-    )
+    inputs = {"messages": [HumanMessage(content="Check the number.")]}
+    if resume:
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        app = graph.compile(checkpointer=InMemorySaver(), interrupt_before=["act"])
+        config = {"configurable": {"thread_id": "local"}}
+        app.invoke(inputs, config)
+        assert app.get_state(config).next == ("act",)
+        output = app.invoke(None, config)
+    else:
+        output = graph.compile().invoke(inputs)
+    assert output["messages"][-1].content == "5"
+
+
+def resume_control(options, framework_tool, calls):
+    """Resume through a new invocation and verify the real result survives."""
+    with capture("Resume the decision.", **options) as resumed:
+        decision_loop(framework_tool, resume=True)
+    assert calls == [5]
+    check_document(resumed.export(), 1)
+    calls.clear()
 
 
 def dual_controls(options):
@@ -114,6 +127,7 @@ def dual_controls(options):
         return value
 
     framework_tool = tool(lookup)
+    resume_control(options, framework_tool, calls)
     with capture("Check the local number twice.", **options) as dual:
         assert framework_tool.invoke({"value": 5}) == 5
         assert framework_tool.invoke({"value": 5}) == 5

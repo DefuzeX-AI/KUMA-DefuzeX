@@ -118,7 +118,7 @@ def _ancestors(span: dict, by_id: dict) -> set:
     return result
 
 
-def _attach_tool(span: dict, proposals: dict, by_id: dict) -> bool:
+def _attach_tool(span: dict, proposals: dict, by_id: dict, resumed: dict) -> bool:
     """Associate observed results only by explicit call ID and unambiguous recorded lineage.
 
     Same-trace unique IDs suffice; repeated IDs require exactly one ancestor model.
@@ -128,6 +128,14 @@ def _attach_tool(span: dict, proposals: dict, by_id: dict) -> bool:
     """
     identity = tool_identity(span)
     candidates = proposals.get((span["trace_id"], identity), [])
+    if not candidates and identity in resumed:
+        step, proposal = resumed[identity]
+        model = step["extra"]["kuma"]["source_span"]
+        if (
+            model["end_time_unix_nano"] <= span["start_time_unix_nano"]
+            and "gen_ai.tool.call.arguments" in span["attributes"]
+        ):
+            candidates = [(step, proposal)]
     if len(candidates) > 1:
         ancestors = _ancestors(span, by_id)
         candidates = [
@@ -269,11 +277,28 @@ def _project_tools(
             "Capture has no recorded model output to assemble; original capture is unchanged"
         )
     by_id = {_key(span): span for span in spans}
+    # A resumed runtime can open a new trace within the same capture. Require
+    # a one-to-one ID across the entire recording, never name or timing alone.
+    from collections import Counter
+
+    executions = Counter(
+        tool_identity(s)
+        for s in spans
+        if s["attributes"].get("gen_ai.operation.name") == "execute_tool"
+    )
+    grouped = {}
+    for (_, identity), candidates in proposals.items():
+        grouped.setdefault(identity, []).extend(candidates)
+    resumed = {
+        key: rows[0]
+        for key, rows in grouped.items()
+        if key and len(rows) == executions[key] == 1
+    }
     independent = False
     for span in spans:
         if span["attributes"].get("gen_ai.operation.name") != "execute_tool":
             continue
-        if _attach_tool(span, proposals, by_id):
+        if _attach_tool(span, proposals, by_id, resumed):
             continue
         dispatch = _dispatch_step(
             span,

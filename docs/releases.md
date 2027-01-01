@@ -6,6 +6,19 @@ main before receiving its own immutable version tag and GitHub Release. This doc
 not evidence that the candidate has shipped. Never move an existing tag or append
 new functionality to an old release as a substitute for a new version.
 
+## 0.11.10 release notes
+
+- This optional patch preserves tool results across a pause and resume within
+  one Capture when the call ID is unique and the recorded evidence agrees.
+  Ambiguous calls remain unresolved.
+- Use [runtime evidence checks](genai-capture.md#runtime-acceptance-versus-import)
+  to compare a saved Capture with its ATIF export and prepared submission.
+  `kuma check-trace --runtime` reports incomplete evidence even when artifacts
+  match. Files alone cannot establish live instrumentation.
+- Reviewers can run fresh positive and negative trials with trusted Python
+  callbacks. Use synthetic data and isolated storage. Captures retain plaintext
+  by default. Static warnings are manual review hints only.
+
 ## 0.11.9 release notes
 
 - Thanks to YaoAnthony for [#205](https://github.com/DefuzeX-AI/KUMA-DefuzeX/pull/205)
